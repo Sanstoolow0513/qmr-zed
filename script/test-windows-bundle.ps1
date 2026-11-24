@@ -81,7 +81,7 @@ try {
             $target = "$Architecture-pc-windows-msvc"
             $innoDir = Join-Path $caseRoot 'inno'
             foreach ($directory in @($CargoOutDir, 'inno', 'inno/make_appx', 'inno/appx', 'inno/bin', 'inno/tools',
-                    'crates/explorer_command_injector', 'AGS_SDK-6.3.0/ags_lib/lib',
+                    'crates/explorer_command_injector',
                     'conpty/build/native/runtimes/x64', 'conpty/build/native/runtimes/arm64',
                     'conpty/runtimes/win-x64/native', 'conpty/runtimes/win-arm64/native')) {
                 New-Item -ItemType Directory -Path (Join-Path $caseRoot $directory) -Force | Out-Null
@@ -93,8 +93,7 @@ try {
             foreach ($file in @('qmrzed.exe', 'zed.exe', 'cli.exe', 'auto_update_helper.exe', 'explorer_command_injector.dll')) {
                 Set-Content -LiteralPath (Join-Path "$caseRoot/$CargoOutDir" $file) -Value $file -NoNewline
             }
-            foreach ($file in @('AGS_SDK-6.3.0/ags_lib/lib/amd_ags_x64.dll',
-                    'conpty/build/native/runtimes/x64/OpenConsole.exe', 'conpty/build/native/runtimes/arm64/OpenConsole.exe',
+            foreach ($file in @('conpty/build/native/runtimes/x64/OpenConsole.exe', 'conpty/build/native/runtimes/arm64/OpenConsole.exe',
                     'conpty/runtimes/win-x64/native/conpty.dll', 'conpty/runtimes/win-arm64/native/conpty.dll')) {
                 Set-Content -LiteralPath (Join-Path $caseRoot $file) -Value 'dependency fixture'
             }

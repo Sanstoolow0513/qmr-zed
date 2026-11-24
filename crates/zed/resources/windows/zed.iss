@@ -58,6 +58,8 @@ Type: filesandordirs; Name: "{app}\arm64"
 Type: files; Name: "{app}\Zed.exe"
 Type: files; Name: "{app}\bin\zed.exe"
 Type: files; Name: "{app}\bin\zed"
+; Earlier installers bundled AMD GPU Services for driver version reporting.
+Type: files; Name: "{app}\amd_ags_x64.dll"
 
 
 [Tasks]
@@ -75,9 +77,6 @@ Source: "{#ResourcesDir}\{#AppExeName}.exe"; DestDir: "{code:GetInstallDir}"; Fl
 Source: "{#ResourcesDir}\bin\*"; DestDir: "{code:GetInstallDir}\bin"; Flags: ignoreversion
 Source: "{#ResourcesDir}\tools\*"; DestDir: "{app}\tools"; Flags: ignoreversion
 Source: "{#ResourcesDir}\appx\*"; DestDir: "{app}\appx"; Flags: ignoreversion; Check: IsWindows11OrLater
-#ifexist ResourcesDir + "\amd_ags_x64.dll"
-Source: "{#ResourcesDir}\amd_ags_x64.dll"; DestDir: "{app}"; Flags: ignoreversion
-#endif
 #ifexist ResourcesDir + "\x64\OpenConsole.exe"
 Source: "{#ResourcesDir}\x64\OpenConsole.exe"; DestDir: "{code:GetInstallDir}\x64"; Flags: ignoreversion
 #endif
