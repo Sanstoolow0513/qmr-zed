@@ -972,6 +972,8 @@ impl SettingsObserver {
                     kind,
                     if removed {
                         None
+                    } else if !fs.is_file(&abs_path).await {
+                        Some(Err(anyhow::anyhow!("{abs_path:?} is not a file")))
                     } else {
                         Some(fs.load(&abs_path).await)
                     },
