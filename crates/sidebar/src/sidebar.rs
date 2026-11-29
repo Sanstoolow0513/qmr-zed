@@ -1,10 +1,12 @@
 #[cfg(test)]
 mod sidebar_tests;
+#[cfg(windows)]
+mod terminal_agents;
 mod terminal_switcher;
 use editor::Editor;
 use gpui::{
     AnyElement, App, Context, Decorations, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
-    ListState, Render, Subscription, TaskExt, WeakEntity, Window, prelude::*,
+    ListState, Render, Subscription, TaskExt, TextStyleRefinement, WeakEntity, Window, prelude::*,
 };
 use platform_title_bar::apply_title_bar_insets;
 use project::git_store::{GitStoreEvent, Repository, RepositoryEvent};
@@ -78,6 +80,7 @@ pub struct Sidebar {
     selection: Option<usize>,
     entries: Vec<Entry>,
     list_state: ListState,
+    row_font: Option<(gpui::Font, Pixels)>,
     recent_projects_popover_handle: PopoverMenuHandle<SidebarRecentProjects>,
     observed: HashMap<EntityId, Subscription>,
     switcher: Option<Entity<TerminalSwitcher>>,
@@ -101,8 +104,14 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        #[cfg(windows)]
+        terminal_agents::AgentMonitor::observe_sidebar(cx);
         let filter_editor = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
+            editor.set_text_style_refinement(TextStyleRefinement {
+                font_size: Some(TextSize::Small.rems(cx).into()),
+                ..Default::default()
+            });
             editor.set_placeholder_text("Search projects and terminals…", window, cx);
             editor
         });
@@ -153,6 +162,7 @@ impl Sidebar {
             selection: None,
             entries: Vec::new(),
             list_state,
+            row_font: None,
             recent_projects_popover_handle: PopoverMenuHandle::default(),
             observed: HashMap::new(),
             switcher: None,
@@ -263,6 +273,7 @@ impl Sidebar {
             terminals.retain(|terminal| {
                 project_matches
                     || terminal.display_title().to_lowercase().contains(&query)
+                    || terminal.title.to_lowercase().contains(&query)
                     || terminal
                         .folder_paths()
                         .ordered_paths()
@@ -355,16 +366,36 @@ impl Sidebar {
             }
         }
         self.observed.retain(|id, _| observed.contains(id));
+        #[cfg(windows)]
+        terminal_agents::AgentMonitor::watch_entries(
+            &entries,
+            multi_workspace.read(cx).sidebar_open(),
+            cx,
+        );
         if self.entries == entries && self.active_workspace_terminal == active_workspace_terminal {
             return;
         }
         self.active_workspace_terminal = active_workspace_terminal;
         self.selection = self.selection.filter(|index| *index < entries.len());
         let count = entries.len();
-        self.entries = entries;
         if self.list_state.item_count() != count {
             self.list_state.reset(count);
+        } else {
+            for (index, (old, new)) in self.entries.iter().zip(&entries).enumerate() {
+                let height_may_change = match (old, new) {
+                    (Entry::Project { .. }, Entry::Project { .. }) => false,
+                    (
+                        Entry::Terminal { metadata: old, .. },
+                        Entry::Terminal { metadata: new, .. },
+                    ) => old.title != new.title || old.custom_title != new.custom_title,
+                    _ => true,
+                };
+                if height_may_change {
+                    self.list_state.remeasure_items(index..index + 1);
+                }
+            }
         }
+        self.entries = entries;
         cx.notify();
     }
 
@@ -687,16 +718,57 @@ impl Sidebar {
                 let toggle_key = key.clone();
                 let new_key = key.clone();
                 let menu_key = key.clone();
+                let colors = cx.theme().colors();
+                let project_background = colors
+                    .panel_background
+                    .blend(colors.text_accent.opacity(0.12));
+                let project_text = colors.text.blend(colors.text_accent.opacity(0.55));
+                let branch = branch.map(|(workspace, repository, name)| {
+                    let workspace = workspace.downgrade();
+                    div()
+                        .debug_selector(|| format!("sidebar-project-branch-{index}"))
+                        .min_w_0()
+                        .max_w(relative(0.5))
+                        .child(
+                            PopoverMenu::new(("project-branch", index))
+                                .full_width(true)
+                                .menu(move |window, cx| {
+                                    git_ui_core::build_branch_picker(
+                                        workspace.clone(),
+                                        Some(repository.clone()),
+                                        window,
+                                        cx,
+                                    )
+                                })
+                                .trigger_with_tooltip(
+                                    Button::new(("project-branch-trigger", index), name.clone())
+                                        .full_width()
+                                        .truncate(true)
+                                        .start_icon(
+                                            Icon::new(IconName::GitBranch)
+                                                .size(IconSize::XSmall)
+                                                .color(Color::Muted),
+                                        )
+                                        .label_size(LabelSize::Small)
+                                        .color(Color::Muted),
+                                    Tooltip::text(name),
+                                ),
+                        )
+                });
                 h_flex()
                     .id(("project", index))
                     .px_1()
                     .py_1()
                     .gap_1()
                     .w_full()
-                    .when(selected, |this| {
-                        this.bg(cx.theme().colors().element_selected)
-                    })
-                    .hover(|this| this.bg(cx.theme().colors().ghost_element_hover))
+                    .border_b_1()
+                    .border_color(colors.border)
+                    .bg(project_background)
+                    .when_else(
+                        selected,
+                        |row| row.bg(colors.element_selected),
+                        |row| row.hover(|row| row.bg(colors.ghost_element_hover)),
+                    )
                     .child(
                         IconButton::new(
                             ("expand-project", index),
@@ -717,35 +789,24 @@ impl Sidebar {
                         .height(px(24.0).into()),
                     )
                     .child(
-                        div()
+                        h_flex()
                             .flex_1()
-                            .overflow_hidden()
-                            .child(Label::new(title).truncate()),
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .debug_selector(|| format!("sidebar-project-name-{index}"))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(
+                                        Label::new(title)
+                                            .color(Color::Custom(project_text))
+                                            .truncate(),
+                                    ),
+                            )
+                            .children(branch),
                     )
-                    .when_some(branch, |row, (workspace, repository, name)| {
-                        let workspace = workspace.downgrade();
-                        let label = util::truncate_and_trailoff(&name, 24);
-                        row.child(
-                            PopoverMenu::new(("project-branch", index))
-                                .menu(move |window, cx| {
-                                    git_ui_core::build_branch_picker(
-                                        workspace.clone(),
-                                        Some(repository.clone()),
-                                        window,
-                                        cx,
-                                    )
-                                })
-                                .trigger_with_tooltip(
-                                    Button::new(("project-branch-trigger", index), label)
-                                        .start_icon(
-                                            Icon::new(IconName::GitBranch).size(IconSize::XSmall),
-                                        )
-                                        .label_size(LabelSize::Small)
-                                        .color(Color::Muted),
-                                    Tooltip::text(name),
-                                ),
-                        )
-                    })
                     .child(
                         IconButton::new(("new-terminal", index), IconName::Plus)
                             .icon_size(IconSize::Small)
@@ -847,31 +908,42 @@ impl Sidebar {
                     });
                 let close_metadata = metadata.clone();
                 let close_workspace = workspace;
+                let icon = IconName::Terminal;
+                #[cfg(windows)]
+                let icon = terminal_agents::AgentMonitor::icon_for(metadata.terminal_id, cx)
+                    .unwrap_or(icon);
                 h_flex()
                     .id(("terminal", index))
-                    .pl_5()
+                    .pl_6()
                     .pr_1()
                     .py_1()
                     .gap_2()
                     .w_full()
-                    .when(selected || active, |this| {
-                        this.bg(cx.theme().colors().ghost_element_selected)
-                    })
-                    .hover(|this| this.bg(cx.theme().colors().ghost_element_hover))
-                    .child(
-                        Icon::new(IconName::Terminal)
-                            .size(IconSize::Small)
-                            .color(if notified {
-                                Color::Accent
-                            } else {
-                                Color::Muted
-                            }),
+                    .when_else(
+                        selected || active,
+                        |row| row.bg(cx.theme().colors().ghost_element_selected),
+                        |row| row.hover(|row| row.bg(cx.theme().colors().ghost_element_hover)),
                     )
                     .child(
                         div()
-                            .flex_1()
-                            .overflow_hidden()
-                            .child(Label::new(metadata.display_title()).truncate()),
+                            .flex_none()
+                            .debug_selector(|| format!("sidebar-terminal-icon-{index}"))
+                            .child(Icon::new(icon).size(IconSize::Medium).color(if notified {
+                                Color::Accent
+                            } else {
+                                Color::Muted
+                            })),
+                    )
+                    .child(
+                        div().flex_1().min_w_0().overflow_hidden().child(
+                            Label::new(metadata.display_title())
+                                .color(if active || selected {
+                                    Color::Default
+                                } else {
+                                    Color::Muted
+                                })
+                                .line_clamp(2),
+                        ),
                     )
                     .child(
                         IconButton::new(("close-terminal", index), IconName::Close)
@@ -992,9 +1064,8 @@ impl Sidebar {
                         .when(has_query, |this| {
                             this.child(
                                 IconButton::new("clear_filter", IconName::Close)
-                                    .icon_size(IconSize::Medium)
-                                    .size(ButtonSize::Medium)
-                                    .width(px(28.0))
+                                    .icon_size(IconSize::XSmall)
+                                    .width(ButtonSize::Default.rems())
                                     .tooltip(Tooltip::localized_text("Clear Search"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.reset_filter_editor_text(window, cx);
@@ -1089,9 +1160,8 @@ impl Sidebar {
                     IconName::ThreadsSidebarLeftOpen
                 };
                 IconButton::new("sidebar-close-toggle", icon)
-                    .icon_size(IconSize::Medium)
-                    .size(ButtonSize::Medium)
-                    .width(px(28.0))
+                    .icon_size(IconSize::XSmall)
+                    .width(ButtonSize::Default.rems())
                     .aria_label("Toggle Sidebar")
                     .tab_index(0isize)
                     .tooltip(Tooltip::element(move |_window, cx| {
@@ -1171,9 +1241,8 @@ impl Sidebar {
             })
             .trigger_with_tooltip(
                 IconButton::new("open-project", IconName::FolderAdd)
-                    .icon_size(IconSize::Medium)
-                    .size(ButtonSize::Medium)
-                    .width(px(28.0))
+                    .icon_size(IconSize::XSmall)
+                    .width(ButtonSize::Default.rems())
                     .aria_label("Add Project")
                     .tab_index(0isize)
                     .selected_style(ButtonStyle::Tinted(TintColor::Accent)),
@@ -1330,12 +1399,23 @@ impl Focusable for Sidebar {
 }
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let row_font = (window.text_style().font(), window.rem_size());
+        if self.row_font.as_ref() != Some(&row_font) {
+            self.row_font = Some(row_font);
+            self.list_state.remeasure();
+        }
         v_flex()
             .id("workspace-sidebar")
             .key_context("WorkspaceSidebar")
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(cx.theme().colors().panel_background)
+            .when_else(
+                self.side(cx) == SidebarSide::Left,
+                |sidebar| sidebar.border_r_1(),
+                |sidebar| sidebar.border_l_1(),
+            )
+            .border_color(cx.theme().colors().border)
             .on_action(cx.listener(Self::new_terminal_in_group))
             .on_action(cx.listener(
                 |this, _: &terminal_view::workspace_terminal_panel::CloseTerminal, window, cx| {

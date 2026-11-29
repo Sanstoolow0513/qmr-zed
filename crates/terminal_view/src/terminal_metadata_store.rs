@@ -86,7 +86,10 @@ pub(crate) fn compose_terminal_thread_title(
     custom_title: Option<&str>,
 ) -> SharedString {
     let Some(custom_title) = custom_title.filter(|title| !title.trim().is_empty()) else {
-        return SharedString::from(terminal_title.to_string());
+        return match windows_shell_name(terminal_title) {
+            Some(name) => name.into(),
+            None => terminal_title.to_owned().into(),
+        };
     };
 
     if let Some(prefix) = terminal_title_prefix(terminal_title) {
@@ -99,7 +102,48 @@ pub(crate) fn compose_terminal_thread_title(
 pub(crate) fn terminal_title_without_prefix(title: &str) -> &str {
     terminal_title_prefix(title)
         .map(|prefix| &title[prefix.len()..])
+        .or_else(|| windows_shell_name(title))
         .unwrap_or(title)
+}
+
+fn windows_shell_name(title: &str) -> Option<&'static str> {
+    let path = title
+        .strip_prefix('"')
+        .and_then(|title| title.strip_suffix('"'))
+        .unwrap_or(title);
+    let (directory, name) = path.rsplit_once(['\\', '/']).unwrap_or(("", path));
+    let name = if name.eq_ignore_ascii_case("pwsh.exe") {
+        "pwsh"
+    } else if name.eq_ignore_ascii_case("cmd.exe") {
+        "cmd"
+    } else {
+        return None;
+    };
+
+    if path.contains(['\\', '/']) {
+        let directory = directory.strip_prefix(r"\\?\").unwrap_or(directory);
+        let directory = match directory.as_bytes() {
+            [drive, b':', ..] if drive.is_ascii_alphabetic() => &directory[2..],
+            _ => directory,
+        };
+        let windows = util::paths::PathStyle::Windows;
+        let path = Path::new(path);
+        // Only shorten standalone executables. An OSC title can also be a command or prose.
+        if !windows.is_absolute(path)
+            || windows.file_name(path).is_none()
+            || directory.starts_with(r"\\.\")
+            || directory.contains(['"', '<', '>', '|', ':', '*', '?'])
+            || directory.chars().any(char::is_control)
+            || directory.to_ascii_lowercase().contains(".exe ")
+            || directory
+                .split_whitespace()
+                .skip(1)
+                .any(|word| word.starts_with(['-', '/']))
+        {
+            return None;
+        }
+    }
+    Some(name)
 }
 
 pub(crate) fn normalize_terminal_custom_title(
@@ -107,6 +151,7 @@ pub(crate) fn normalize_terminal_custom_title(
     edited_title: SharedString,
 ) -> Option<SharedString> {
     if edited_title.trim().is_empty()
+        || edited_title == terminal_title
         || edited_title == terminal_title_without_prefix(terminal_title)
     {
         None
@@ -847,6 +892,45 @@ mod tests {
         assert_eq!(terminal_title_prefix(" Thinking"), None);
         assert_eq!(terminal_title_prefix("✳"), None);
         assert_eq!(terminal_title_prefix("v1 Running"), None);
+    }
+
+    #[test]
+    fn standalone_shell_paths_have_short_titles() {
+        let mut terminal = metadata("", WorktreePaths::default());
+        for (raw, expected) in [
+            (r"C:\Program Files\PowerShell\7\pwsh.exe", "pwsh"),
+            (r#""C:\Program Files\PowerShell\7\pwsh.exe""#, "pwsh"),
+            (r"\\?\C:\Windows\System32\CMD.EXE", "cmd"),
+            (r"\\server\share\cmd.exe", "cmd"),
+            ("C:/Windows/System32/cmd.exe", "cmd"),
+            ("PWSH.EXE", "pwsh"),
+            ("cmd.exe", "cmd"),
+        ] {
+            terminal.title = raw.into();
+            assert_eq!(terminal.display_title().as_ref(), expected, "{raw}");
+            assert_eq!(terminal.editable_title().as_ref(), expected, "{raw}");
+            assert_eq!(normalize_terminal_custom_title(raw, expected.into()), None);
+            assert_eq!(terminal.title.as_ref(), raw);
+        }
+        for raw in [
+            "Fix pwsh.exe",
+            "⠋ Reviewing changes",
+            "repo — pwsh.exe",
+            r"C:\Windows\powershell.exe",
+            r"C:\tools\cmd.exe /c scripts\pwsh.exe",
+            r"C:\tools\other --run scripts\cmd.exe",
+            r"Switch to C:\Windows\cmd.exe",
+            r"relative\cmd.exe",
+            r"\cmd.exe",
+            r"\\server\cmd.exe",
+            r"\\.\pipe\cmd.exe",
+        ] {
+            terminal.title = raw.into();
+            assert_eq!(terminal.display_title().as_ref(), raw);
+        }
+        terminal.title = r"C:\Windows\System32\cmd.exe".into();
+        terminal.custom_title = Some(r"C:\tools\pwsh.exe".into());
+        assert_eq!(terminal.display_title().as_ref(), r"C:\tools\pwsh.exe");
     }
 
     #[test]

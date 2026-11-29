@@ -247,11 +247,142 @@ async fn terminal_entries_filter_collapse_and_close(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn terminal_rows_reflow_after_resizing_and_renaming(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let settings = SettingsStore::test(cx);
+        cx.set_global(settings);
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+        editor::init(cx);
+        terminal_view::workspace_terminal_panel::init(cx);
+    });
+    let fs = fs::FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/project"), serde_json::json!({"main.rs": ""}))
+        .await;
+    let project = project::Project::test(fs, [path!("/project").as_ref()], cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let sidebar =
+        cx.new_window_entity(|window, cx| Sidebar::new(multi_workspace.clone(), window, cx));
+    multi_workspace.update(cx, |workspace, cx| {
+        workspace.register_sidebar(sidebar.clone(), cx);
+        workspace.open_sidebar(cx);
+    });
+    sidebar.update(cx, |sidebar, cx| sidebar.set_width(Some(px(200.)), cx));
+    let terminal_id = TerminalId::from_key_string("8e8ab7c0-09df-47db-bbc9-666d38165931").unwrap();
+    cx.update(|_, cx| {
+        let metadata = TerminalMetadata {
+            terminal_id,
+            force_local: false,
+            workspace_id: None,
+            title: "Shell".into(),
+            custom_title: None,
+            created_at: chrono::Utc::now(),
+            worktree_paths: project.read(cx).worktree_paths(cx),
+            remote_connection: None,
+            working_directory: None,
+        };
+        TerminalMetadataStore::global(cx).update(cx, |store, cx| store.save(metadata, cx));
+    });
+
+    let height = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        sidebar.read_with(cx, |sidebar, _| {
+            assert!(matches!(sidebar.entries[1], Entry::Terminal { .. }));
+            sidebar.list_state.bounds_for_item(1).unwrap().size.height
+        })
+    };
+    let rename = |title: SharedString, cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            TerminalMetadataStore::global(cx).update(cx, |store, cx| {
+                store.rename_terminal(terminal_id, title, cx)
+            });
+        });
+    };
+    let one_line = height(cx);
+    let icon_width = |cx: &mut gpui::VisualTestContext| {
+        cx.debug_bounds("sidebar-terminal-icon-1")
+            .unwrap()
+            .size
+            .width
+    };
+    let original_icon_width = icon_width(cx);
+    let title = "Compile the server tests";
+    rename(title.into(), cx);
+    let two_lines = height(cx);
+    assert!(two_lines > one_line);
+    rename(format!("{} 验收Marker", title.repeat(12)).into(), cx);
+    assert_eq!(
+        height(cx),
+        two_lines,
+        "longer titles are limited to two lines"
+    );
+    let filter = |query: &'static str, cx: &mut gpui::VisualTestContext| {
+        sidebar.update_in(cx, |sidebar, window, cx| {
+            sidebar
+                .filter_editor
+                .update(cx, |editor, cx| editor.set_text(query, window, cx));
+        });
+        cx.run_until_parked();
+    };
+    filter("no matching terminal", cx);
+    sidebar.read_with(cx, |sidebar, _| assert!(sidebar.entries.is_empty()));
+    filter("验收marker", cx);
+    assert_eq!(
+        height(cx),
+        two_lines,
+        "the hidden suffix is still searchable"
+    );
+    filter("", cx);
+    assert_eq!(height(cx), two_lines);
+
+    rename(title.into(), cx);
+    sidebar.update(cx, |sidebar, cx| sidebar.set_width(Some(px(600.)), cx));
+    assert_eq!(height(cx), one_line);
+    sidebar.update(cx, |sidebar, cx| sidebar.set_width(Some(px(200.)), cx));
+    assert_eq!(height(cx), two_lines);
+    cx.update(|_, cx| theme_settings::adjust_ui_font_size(cx, |size| size + px(6.)));
+    assert!(height(cx) > two_lines);
+    assert!(icon_width(cx) > original_icon_width);
+    rename("Docs".into(), cx);
+    let short_with_larger_font = height(cx);
+    rename(title.into(), cx);
+    assert!(height(cx) > short_with_larger_font);
+    let row = sidebar.read_with(cx, |sidebar, _| {
+        sidebar.list_state.bounds_for_item(1).unwrap()
+    });
+    cx.simulate_click(
+        gpui::point(row.right() - px(15.), row.center().y),
+        gpui::Modifiers::none(),
+    );
+    cx.run_until_parked();
+    sidebar.read_with(cx, |sidebar, cx| {
+        assert!(
+            TerminalMetadataStore::global(cx)
+                .read(cx)
+                .entry(terminal_id)
+                .is_none()
+        );
+        assert!(matches!(
+            sidebar.entries.as_slice(),
+            [Entry::Project { .. }]
+        ));
+    });
+}
+
+#[gpui::test]
 async fn project_row_tracks_external_branch_changes(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let settings = SettingsStore::test(cx);
         cx.set_global(settings);
         theme_settings::init(theme::LoadThemes::JustBase, cx);
+        let themes = theme::ThemeRegistry::global(cx);
+        theme_settings::load_user_theme(
+            &themes,
+            include_bytes!("../../../assets/themes/claude/claude.json"),
+        )
+        .unwrap();
+        theme::GlobalTheme::update_theme(cx, themes.get("Claude Dark").unwrap());
         editor::init(cx);
         terminal_view::workspace_terminal_panel::init(cx);
     });
@@ -283,7 +414,7 @@ async fn project_row_tracks_external_branch_changes(cx: &mut TestAppContext) {
         ws.register_sidebar(sidebar.clone(), cx);
         ws.open_sidebar(cx);
     });
-    for name in ["main", "from-terminal"] {
+    for name in ["main", "fix/calendar-load-performance-from-terminal"] {
         if name != "main" {
             fs.set_branch_name(dot_git, Some(name));
         }
@@ -294,4 +425,36 @@ async fn project_row_tracks_external_branch_changes(cx: &mut TestAppContext) {
         })
         .await;
     }
+    for width in [200., 300., 420.] {
+        sidebar.update(cx, |sidebar, cx| sidebar.set_width(Some(px(width)), cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let name = cx.debug_bounds("sidebar-project-name-0").unwrap();
+        let branch = cx.debug_bounds("sidebar-project-branch-0").unwrap();
+        let add_terminal = cx.debug_bounds("ICON-Plus").unwrap();
+        assert!(name.size.width >= px(40.), "{width}: {name:?}");
+        assert!(branch.size.width >= px(32.), "{width}: {branch:?}");
+        assert!(
+            name.right() <= branch.left(),
+            "{width}: {name:?} {branch:?}"
+        );
+        assert!(
+            branch.right() <= add_terminal.left(),
+            "{width}: {branch:?} {add_terminal:?}"
+        );
+    }
+    let row = sidebar.read_with(cx, |sidebar, _| {
+        sidebar.list_state.bounds_for_item(0).unwrap()
+    });
+    cx.update(|window, cx| {
+        let background = window
+            .painted_quads()
+            .iter()
+            .find(|quad| quad.bounds == row.scale(window.scale_factor()))
+            .and_then(|quad| quad.background.as_solid())
+            .expect("the project header paints its own background at rest");
+        let colors = cx.theme().colors();
+        assert_ne!(background, colors.panel_background);
+        assert_ne!(background, colors.toolbar_background);
+    });
 }

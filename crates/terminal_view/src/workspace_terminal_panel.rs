@@ -156,7 +156,9 @@ impl WorkspaceTerminal {
     }
     fn refresh_title(&mut self, cx: &mut App) -> bool {
         let terminal_title = self.current_terminal_title(cx);
-        if !terminal_title.is_empty() {
+        let raw_title_changed =
+            !terminal_title.is_empty() && self.last_known_terminal_title != terminal_title.as_ref();
+        if raw_title_changed {
             self.last_known_terminal_title = terminal_title.to_string();
         }
 
@@ -165,7 +167,7 @@ impl WorkspaceTerminal {
         if changed {
             self.last_known_title = title.to_string();
         }
-        changed
+        raw_title_changed || changed
     }
     fn refresh_metadata(&mut self, cx: &mut App) -> bool {
         let title_changed = self.refresh_title(cx);
@@ -1369,6 +1371,20 @@ impl WorkspaceTerminalPanel {
     pub fn has_terminal(&self, terminal_id: TerminalId) -> bool {
         self.terminals.contains_key(&terminal_id)
     }
+    #[cfg(windows)]
+    pub fn local_terminal_process(
+        &self,
+        terminal_id: TerminalId,
+        cx: &App,
+    ) -> Option<(gpui::EntityId, u32)> {
+        let terminal = self.terminals.get(&terminal_id)?;
+        if !terminal.force_local && !self.project.read(cx).is_local() {
+            return None;
+        }
+        let entity = terminal.view.read(cx).terminal();
+        let shell_pid = entity.read(cx).pid_getter()?.fallback_pid().as_u32();
+        Some((entity.entity_id(), shell_pid))
+    }
     pub fn has_pending_terminal(&self, terminal_id: TerminalId) -> bool {
         self.pending_terminal_spawns.contains(&terminal_id)
     }
@@ -1558,6 +1574,7 @@ impl Render for WorkspaceTerminalPanel {
                     .px_2()
                     .h(px(32.))
                     .gap_2()
+                    .bg(cx.theme().colors().toolbar_background)
                     .border_b_1()
                     .border_color(cx.theme().colors().border)
                     .child(Icon::new(IconName::Terminal).size(IconSize::Medium))
