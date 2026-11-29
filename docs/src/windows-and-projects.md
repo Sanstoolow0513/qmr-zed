@@ -13,8 +13,8 @@ Use the [Workspace Terminals](./workspace-terminals.md) settings to place the wo
 
 By default, when you open a folder in Zed, it opens as a new project in your current window's workspace sidebar rather than creating a new window. This keeps related work together and preserves your terminal sessions and layout.
 
-| Action             | Result                                    |
-| ------------------ | ----------------------------------------- |
+| Action             | Result                                      |
+| ------------------ | ------------------------------------------- |
 | File > Open        | Opens in current window (workspace sidebar) |
 | File > Open Recent | Opens in current window (workspace sidebar) |
 | Drag folder to Zed | Opens in current window (workspace sidebar) |
@@ -25,7 +25,7 @@ By default, when you open a folder in Zed, it opens as a new project in your cur
 When you have multiple projects open:
 
 - Click a project header to switch projects; click its arrow to collapse or expand terminal sessions
-- Each project has its own file tree, git state, and search scope
+- Each project has its own file tree, Git state, and search scope. Click the branch beside the project name to change branches. A detached checkout displays its short commit ID.
 - Use the **+** beside a project to create a terminal in that project
 - Your workspace layout (splits, tabs) is preserved per project
 
@@ -55,7 +55,7 @@ Other CLI options for controlling window behavior:
 | Flag            | Behavior                                           |
 | --------------- | -------------------------------------------------- |
 | `-n`, `--new`   | Always open in a new window                        |
-| `-a`, `--add`   | Add to the current window's workspace sidebar        |
+| `-a`, `--add`   | Add to the current window's workspace sidebar      |
 | `-r`, `--reuse` | Replace the current project in the existing window |
 
 See [CLI Reference](./reference/cli.md) for full details.

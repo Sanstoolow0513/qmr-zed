@@ -175,27 +175,6 @@ pub struct TerminalSettingsContent {
     ///
     /// Default: true
     pub open_links_in_mouse_mode: Option<bool>,
-    /// Whether to show the terminal entry in the tools menu.
-    ///
-    /// Default: true
-    pub button: Option<bool>,
-    pub dock: Option<TerminalDockPosition>,
-    /// Whether the terminal panel should open on startup.
-    ///
-    /// Default: false
-    pub starts_open: Option<bool>,
-    /// Whether the terminal panel should use flexible (proportional) sizing.
-    ///
-    /// Default: true
-    pub flexible: Option<bool>,
-    /// Default width when the terminal is docked to the left or right.
-    ///
-    /// Default: 640
-    pub default_width: Option<crate::PixelSetting>,
-    /// Default height when the terminal is docked to the bottom.
-    ///
-    /// Default: 320
-    pub default_height: Option<crate::PixelSetting>,
     /// The maximum number of lines to keep in the scrollback history.
     /// Maximum allowed value is 100_000, all values above that will be treated as 100_000.
     /// 0 disables the scrolling.
@@ -228,10 +207,6 @@ pub struct TerminalSettingsContent {
     /// Default: 45
     #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
     pub minimum_contrast: Option<f32>,
-    /// Whether to show a badge on the terminal panel icon with the count of open terminals.
-    ///
-    /// Default: false
-    pub show_count_badge: Option<bool>,
     /// What to do when the `BEL` character (`\a`) is printed to terminal.
     ///
     /// Default: "system"
@@ -243,9 +218,9 @@ crate::fallible_options::flattened_deserialize!(TerminalSettingsContent {
     options: {
         font_size, font_family, font_fallbacks, line_height, font_features, font_weight,
         cursor_shape, blinking, alternate_scroll, option_as_meta, copy_on_select,
-        keep_selection_on_copy, open_links_in_mouse_mode, button, dock, starts_open, flexible,
-        default_width, default_height, max_scroll_history_lines, scroll_multiplier, toolbar,
-        scrollbar, minimum_contrast, show_count_badge, bell,
+        keep_selection_on_copy, open_links_in_mouse_mode,
+        max_scroll_history_lines, scroll_multiplier, toolbar,
+        scrollbar, minimum_contrast, bell,
     },
     defaults: {},
 });
@@ -590,26 +565,6 @@ impl PathHyperlinkRegex {
     fn is_rest(&self) -> bool {
         matches!(self, Self::SingleLine(regex) if regex == crate::SplicingVec::REST)
     }
-}
-
-#[derive(
-    Copy,
-    Clone,
-    Debug,
-    Serialize,
-    Deserialize,
-    JsonSchema,
-    MergeFrom,
-    PartialEq,
-    Eq,
-    strum::VariantArray,
-    strum::VariantNames,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum TerminalDockPosition {
-    Left,
-    Bottom,
-    Right,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]

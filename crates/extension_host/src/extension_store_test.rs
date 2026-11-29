@@ -14,11 +14,9 @@ use async_trait::async_trait;
 use client::{AnyProtoClient, TypedEnvelope, proto};
 use collections::{BTreeMap, HashMap, HashSet};
 use extension::{
-    BuildTaskTemplate, CodeLabel, Command, Completion, ContextServerConfiguration,
-    DebugAdapterBinary, DebugRequest, DebugScenario, DebugTaskDefinition, Extension,
-    ExtensionHostProxy, KeyValueStoreDelegate, LibManifestEntry, ProjectDelegate, SlashCommand,
-    SlashCommandArgumentCompletion, SlashCommandOutput, StartDebuggingRequestArgumentsRequest,
-    Symbol, WorktreeDelegate,
+    CodeLabel, Command, Completion, ContextServerConfiguration, Extension, ExtensionHostProxy,
+    KeyValueStoreDelegate, LibManifestEntry, ProjectDelegate, SlashCommand,
+    SlashCommandArgumentCompletion, SlashCommandOutput, Symbol, WorktreeDelegate,
 };
 use fs::{FakeFs, Fs, RealFs, RemoveOptions};
 use futures::{AsyncReadExt, FutureExt, StreamExt, io::BufReader};
@@ -46,7 +44,6 @@ use std::{
     },
     time::{Duration, SystemTime},
 };
-use task::{SpawnInTerminal, ZedDebugConfig};
 use theme::ThemeRegistry;
 use util::{rel_path::rel_path_buf, test::TempTree};
 
@@ -245,17 +242,25 @@ fn remote_sync_keeps_remote_loadable_extensions_without_language_dependency() {
 }
 
 #[test]
-fn remote_sync_keeps_debug_adapters() {
+fn remote_sync_skips_debug_only_extensions() {
     let index = ExtensionIndex {
-        extensions: [(
-            "foo".into(),
-            remote_sync_entry(
-                "foo",
-                r#"
-                [debug_adapters.foo]
-                "#,
+        extensions: [
+            (
+                "debug-only".into(),
+                remote_sync_entry("debug-only", "[debug_adapters.foo]"),
             ),
-        )]
+            (
+                "mixed".into(),
+                remote_sync_entry(
+                    "mixed",
+                    r#"
+                [debug_adapters.foo]
+                [language_servers.foo]
+                language = "Foo"
+            "#,
+                ),
+            ),
+        ]
         .into_iter()
         .collect(),
         languages: BTreeMap::default(),
@@ -263,7 +268,7 @@ fn remote_sync_keeps_debug_adapters() {
         icon_themes: BTreeMap::default(),
     };
 
-    assert_eq!(remote_sync_extension_ids(&index), ["foo"]);
+    assert_eq!(remote_sync_extension_ids(&index), ["mixed"]);
 }
 
 #[gpui::test]
@@ -2977,8 +2982,6 @@ async fn test_headless_dev_reload_replaces_registrations(cx: &mut TestAppContext
             LanguageServerName("foo-lsp".into()),
             LanguageName::new("Foo"),
         )],
-        debug_adapters: Vec::new(),
-        debug_locators: Vec::new(),
         wasm_extension: Some(Arc::new(FakeExtension)),
         content_fingerprint: None,
     };
@@ -4227,49 +4230,6 @@ impl Extension for FakeExtension {
         _package_name: Arc<str>,
         _kv_store: Arc<dyn KeyValueStoreDelegate>,
     ) -> anyhow::Result<()> {
-        anyhow::bail!("not supported by FakeExtension")
-    }
-
-    async fn get_dap_binary(
-        &self,
-        _dap_name: Arc<str>,
-        _config: DebugTaskDefinition,
-        _user_installed_path: Option<PathBuf>,
-        _worktree: Arc<dyn WorktreeDelegate>,
-    ) -> anyhow::Result<DebugAdapterBinary> {
-        anyhow::bail!("not supported by FakeExtension")
-    }
-
-    async fn dap_request_kind(
-        &self,
-        _dap_name: Arc<str>,
-        _config: serde_json::Value,
-    ) -> anyhow::Result<StartDebuggingRequestArgumentsRequest> {
-        anyhow::bail!("not supported by FakeExtension")
-    }
-
-    async fn dap_config_to_scenario(
-        &self,
-        _config: ZedDebugConfig,
-    ) -> anyhow::Result<DebugScenario> {
-        anyhow::bail!("not supported by FakeExtension")
-    }
-
-    async fn dap_locator_create_scenario(
-        &self,
-        _locator_name: String,
-        _build_config_template: BuildTaskTemplate,
-        _resolved_label: String,
-        _debug_adapter_name: String,
-    ) -> anyhow::Result<Option<DebugScenario>> {
-        anyhow::bail!("not supported by FakeExtension")
-    }
-
-    async fn run_dap_locator(
-        &self,
-        _locator_name: String,
-        _config: SpawnInTerminal,
-    ) -> anyhow::Result<DebugRequest> {
         anyhow::bail!("not supported by FakeExtension")
     }
 }

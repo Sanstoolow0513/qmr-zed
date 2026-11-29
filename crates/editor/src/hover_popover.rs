@@ -2549,7 +2549,6 @@ mod tests {
     async fn test_hover_inlay_label_parts(cx: &mut gpui::TestAppContext) {
         init_test(cx, |settings| {
             settings.defaults.inlay_hints = Some(InlayHintSettingsContent {
-                show_value_hints: Some(true),
                 enabled: Some(true),
                 edit_debounce_ms: Some(0),
                 scroll_debounce_ms: Some(0),

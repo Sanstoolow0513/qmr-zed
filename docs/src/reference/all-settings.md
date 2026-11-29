@@ -7,7 +7,7 @@ description: "Complete reference for all Zed settings."
 
 This is the complete reference for all Zed settings.
 
-You may also want to change your [theme](../themes.md), configure your [key bindings](../key-bindings.md), set up [tasks](../tasks.md), or install [extensions](../extensions.md).
+You may also want to change your [theme](../themes.md), configure your [key bindings](../key-bindings.md), or install [extensions](../extensions.md).
 
 # Settings
 
@@ -4614,28 +4614,6 @@ List of `integer` column numbers
 
 `integer` values
 
-## Tasks
-
-- Description: Configuration for tasks that can be run within Zed
-- Setting: `tasks`
-- Default:
-
-```json [settings]
-{
-  "tasks": {
-    "variables": {},
-    "enabled": true,
-    "prefer_lsp": false
-  }
-}
-```
-
-**Options**
-
-- `variables`: Custom variables for task configuration
-- `enabled`: Whether tasks are enabled
-- `prefer_lsp`: Whether to prefer LSP-provided tasks over Zed language extension ones
-
 ## Telemetry
 
 - Description: Control what info is collected by Zed.
@@ -5480,15 +5458,11 @@ Run the {#action theme_selector::Toggle} action in the command palette to see a 
 ```json [settings]
 {
   "title_bar": {
-    "show_branch_status_icon": false,
-    "show_branch_name": true,
-    "show_worktree_name": true,
     "show_project_items": true,
     "show_onboarding_banner": true,
     "show_user_picture": true,
     "show_user_menu": true,
     "show_sign_in": true,
-    "show_menus": false,
     "open_menus_on_hover": false,
     "button_layout": "platform_default"
   }
@@ -5497,15 +5471,11 @@ Run the {#action theme_selector::Toggle} action in the command palette to see a 
 
 **Options**
 
-- `show_branch_status_icon`: Whether to show git status indicators on the branch icon in the titlebar
-- `show_branch_name`: Whether to show the branch name button in the titlebar
-- `show_worktree_name`: Whether to show the worktree name button in the titlebar
 - `show_project_items`: Whether to show the project host and name in the titlebar
 - `show_onboarding_banner`: Whether to show onboarding banners in the titlebar
 - `show_user_picture`: Whether to show user picture in the titlebar
 - `show_user_menu`: Whether to show the user menu button in the titlebar (the one that displays your avatar by default and contains options like Settings, Keymap, Themes, etc.)
 - `show_sign_in`: Whether to show the sign in button in the titlebar
-- `show_menus`: Whether to show the menus in the titlebar
 - `open_menus_on_hover`: Whether to open title-bar menus on hover. Once a menu is open, hovering always switches between menus.
 - `button_layout`: The layout of window control buttons in the title bar (Linux only). Can be set to `"platform_default"` to follow the system setting, `"standard"` to use Zed's built-in layout, or a custom format like `"close:minimize,maximize"`
 
@@ -6074,25 +6044,6 @@ Visit [AI Quick Start](../ai/quick-start.md) under the AI section to learn more 
 - `dock`: Where to dock the collaboration panel. Can be `left` or `right`
 - `default_width`: Default width of the collaboration panel
 
-## Debugger
-
-- Description: Configuration for debugger panel and settings
-- Setting: `debugger`
-- Default:
-
-```json [settings]
-{
-  "debugger": {
-    "stepping_granularity": "line",
-    "save_breakpoints": true,
-    "dock": "bottom",
-    "button": true
-  }
-}
-```
-
-See the [debugger page](../debugger.md) for more information about debugging support within Zed.
-
 ## Git Panel
 
 - Description: Setting to customize the behavior of the git panel.
@@ -6145,32 +6096,6 @@ See the [debugger page](../debugger.md) for more information about debugging sup
 - `diff_stats`: Whether to show the addition/deletion change count next to each file in the git panel
 - `commit_title_max_length`: Maximum length of the commit message title before a warning is shown. Set to `0` to disable
 - `entry_primary_click_action`: Default action when clicking a changed file in the git panel. Can be `project_diff`, `file_diff`, or `view_file`
-
-## Git Worktree Directory
-
-- Description: Directory where git worktrees are created, relative to the repository working directory.
-- Setting: `git.worktree_directory`
-- Default: `"../worktrees"`
-
-When the resolved directory falls outside the project root, the project's directory name is automatically appended so that sibling repos don't collide. For example, with the default `"../worktrees"` and a project at `~/code/zed`, worktrees are created under `~/code/worktrees/zed/`.
-
-When the resolved directory is inside the project root, no extra component is added (it's already project-scoped).
-
-**Examples**:
-
-- `"../worktrees"` — `~/code/worktrees/<project>/` (default)
-- `".git/zed-worktrees"` — `<project>/.git/zed-worktrees/`
-- `"my-worktrees"` — `<project>/my-worktrees/`
-
-Trailing slashes are ignored.
-
-```json [settings]
-{
-  "git": {
-    "worktree_directory": "../worktrees"
-  }
-}
-```
 
 ## Git Hosting Providers
 

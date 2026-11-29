@@ -216,7 +216,6 @@ What this means in practice:
 ]
 ```
 
-- Use {#kb:jetbrains task::Spawn} to run tasks quickly
 - Lean on your terminal ({#kb:jetbrains terminal_panel::Toggle}) for anything tasks don't cover
 
 ### No Framework Integration
@@ -245,74 +244,14 @@ WebStorm organizes auxiliary views into numbered tool windows. Zed uses a simila
 | Terminal             | Terminal Panel | {#kb:jetbrains terminal_panel::Toggle}     |
 | Structure            | Outline Panel  | {#kb:jetbrains outline_panel::ToggleFocus} |
 | Problems             | Diagnostics    | {#kb:jetbrains diagnostics::Deploy}        |
-| Debug                | Debug Panel    | {#kb:jetbrains debug_panel::ToggleFocus}   |
 
 Zed has three dock positions: left, bottom, and right. Panels can be moved between docks by dragging or through settings.
 
 Note that there's no dedicated npm tool window in Zed. Use the terminal or define tasks for your common npm scripts.
 
-### Debugging
+## Running tests
 
-Both WebStorm and Zed offer integrated debugging for JavaScript and TypeScript:
-
-- Zed uses `vscode-js-debug` (the same debug adapter that VS Code uses)
-- Set breakpoints with {#kb:jetbrains editor::ToggleBreakpoint}
-- Start debugging with {#kb:jetbrains debugger::Start}
-- Step through code with {#kb:jetbrains debugger::StepInto} (step into), {#kb:jetbrains debugger::StepOver} (step over), {#kb:jetbrains debugger::StepOut} (step out)
-- Continue execution with {#kb:jetbrains debugger::Continue}
-
-Zed can debug:
-
-- Node.js applications and scripts
-- Chrome/browser JavaScript
-- Jest, Mocha, Vitest, and other test frameworks
-- Next.js (both server and client-side)
-
-For more control, create a `.zed/debug.json` file:
-
-```json
-[
-  {
-    "label": "Debug Current File",
-    "adapter": "JavaScript",
-    "program": "$ZED_FILE",
-    "request": "launch"
-  },
-  {
-    "label": "Debug Node Server",
-    "adapter": "JavaScript",
-    "request": "launch",
-    "program": "${workspaceFolder}/src/server.js"
-  },
-  {
-    "label": "Attach to Chrome",
-    "adapter": "JavaScript",
-    "request": "attach",
-    "port": 9222
-  }
-]
-```
-
-Zed also recognizes `.vscode/launch.json` configurations, so existing VS Code debug setups often work out of the box.
-
-### Running Tests
-
-WebStorm has a dedicated test runner with a visual interface showing pass/fail status for each test. Zed provides test running through:
-
-- **Gutter icons** — Click the play button next to test functions or describe blocks
-- **Tasks** — Define test commands in `tasks.json`
-- **Terminal** — Run `npm test`, `jest`, `vitest`, etc. directly
-
-Zed supports auto-detection for common test frameworks:
-
-- Jest
-- Mocha
-- Vitest
-- Jasmine
-- Bun test
-- Node.js test runner
-
-The test output appears in the terminal panel. For Jest, use `--verbose` for detailed output or `--watch` for continuous testing during development.
+Run the project’s test command in a [workspace terminal](../workspace-terminals.md).
 
 ### Extensions vs. Plugins
 
@@ -443,7 +382,6 @@ Now that you're set up, here are some resources to help you get the most out of 
 
 - [All Settings](../reference/all-settings.md) — Customize settings, themes, and editor behavior
 - [Key Bindings](../key-bindings.md) — Learn how to customize and extend your keymap
-- [Tasks](../tasks.md) — Set up build and run commands for your projects
 - [AI Features](../ai/overview.md) — Explore Zed's AI capabilities beyond code completion
 - [Collaboration](../collaboration/overview.md) — Share your projects and code together in real time
 - [JavaScript in Zed](../languages/javascript.md) — JavaScript-specific setup and configuration

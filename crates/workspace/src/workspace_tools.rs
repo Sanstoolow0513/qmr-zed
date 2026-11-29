@@ -1,6 +1,6 @@
 use crate::{Dock, Workspace, dock::PanelTool};
 use gpui::{
-    Action, Anchor, AnyView, App, Context, Entity, Render, Subscription, WeakEntity, Window, canvas,
+    Action, Anchor, AnyView, App, Context, Entity, Render, Subscription, WeakEntity, Window,
 };
 use settings::SettingsStore;
 use std::sync::Arc;
@@ -8,9 +8,7 @@ use ui::{ContextMenu, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*};
 use util::ResultExt;
 
 struct ProjectAction {
-    key: &'static str,
     label: SharedString,
-    view: AnyView,
     action: Box<dyn Action>,
     enabled: Arc<dyn Fn(&App) -> bool>,
 }
@@ -26,7 +24,6 @@ pub struct WorkspaceTools {
     project_actions: Vec<ProjectAction>,
     status_items: Vec<ProjectStatus>,
     menu: PopoverMenuHandle<ContextMenu>,
-    width: Pixels,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -47,24 +44,19 @@ impl WorkspaceTools {
             project_actions: Vec::new(),
             status_items: Vec::new(),
             menu: Default::default(),
-            width: px(300.),
             _subscriptions: subscriptions,
         }
     }
 
     pub fn add_project_action(
         &mut self,
-        key: &'static str,
         label: impl Into<SharedString>,
-        view: AnyView,
         action: Box<dyn Action>,
         enabled: Arc<dyn Fn(&App) -> bool>,
         cx: &mut Context<Self>,
     ) {
         self.project_actions.push(ProjectAction {
-            key,
             label: label.into(),
-            view,
             action,
             enabled,
         });
@@ -105,7 +97,7 @@ impl WorkspaceTools {
         let actions: Vec<_> = self
             .project_actions
             .iter()
-            .filter(|entry| (entry.enabled)(cx) && !visible_keys.contains(&entry.key))
+            .filter(|entry| (entry.enabled)(cx))
             .map(|entry| (entry.label.clone(), entry.action.boxed_clone()))
             .collect();
         let statuses: Vec<_> = self
@@ -148,35 +140,12 @@ impl Render for WorkspaceTools {
             .upgrade()
             .is_none_or(|workspace| workspace.read(cx).tools_visible_in_titlebar(cx));
         let tools = self.panel_tools(window, cx);
-        let available_keys: Vec<_> = tools
+        let keys = primary_keys(&tools.iter().map(|tool| tool.key).collect::<Vec<_>>());
+        let children = keys
             .iter()
-            .map(|tool| tool.key)
-            .chain(
-                self.project_actions
-                    .iter()
-                    .filter(|action| (action.enabled)(cx))
-                    .map(|action| action.key),
-            )
-            .collect();
-        let scale = f32::from(window.rem_size()) / 16.;
-        let keys = primary_keys(self.width / scale, compact, &available_keys);
-        let mut children = Vec::new();
-        for key in &keys {
-            if let Some(tool) = tools.iter().find(|tool| tool.key == *key) {
-                children.push(tool.render(true, window, cx));
-            } else if let Some(action) = self
-                .project_actions
-                .iter()
-                .find(|action| action.key == *key)
-            {
-                children.push(
-                    div()
-                        .flex_none()
-                        .child(action.view.clone())
-                        .into_any_element(),
-                );
-            }
-        }
+            .filter_map(|key| tools.iter().find(|tool| tool.key == *key))
+            .map(|tool| tool.render(true, window, cx))
+            .collect::<Vec<_>>();
         let weak = cx.weak_entity();
         let menu_keys = keys.clone();
         let menu = PopoverMenu::new("workspace-tools-menu")
@@ -187,22 +156,14 @@ impl Render for WorkspaceTools {
                     .log_err()
             })
             .trigger_with_tooltip(
-                IconButton::new(
-                    "workspace-tools-toggle",
-                    if compact {
-                        IconName::Menu
-                    } else {
-                        IconName::Ellipsis
-                    },
-                )
-                .icon_size(IconSize::Medium)
-                .size(ButtonSize::Medium)
-                .width(rems_from_px(28_f32))
-                .tab_index(0isize)
-                .aria_label(i18n::text(if compact { "Tools" } else { "More" }, cx)),
-                Tooltip::localized_text(if compact { "Tools" } else { "More" }),
+                IconButton::new("workspace-tools-toggle", IconName::Ellipsis)
+                    .icon_size(IconSize::Medium)
+                    .size(ButtonSize::Medium)
+                    .width(rems_from_px(28_f32))
+                    .tab_index(0isize)
+                    .aria_label(i18n::text("More", cx)),
+                Tooltip::localized_text("More"),
             );
-        let measured = cx.entity().downgrade();
         h_flex()
             .id("workspace-tools")
             .role(gpui::Role::Toolbar)
@@ -220,93 +181,36 @@ impl Render for WorkspaceTools {
             })
             .children(children)
             .child(menu)
-            .when(!compact, |this| {
-                this.child(
-                    canvas(
-                        move |bounds, _, cx| {
-                            measured
-                                .update(cx, |this, cx| {
-                                    if this.width != bounds.size.width {
-                                        this.width = bounds.size.width;
-                                        cx.notify();
-                                    }
-                                })
-                                .log_err();
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .size_full(),
-                )
-            })
     }
 }
 
-fn primary_keys(
-    width: Pixels,
-    compact: bool,
-    available_keys: &[&'static str],
-) -> Vec<&'static str> {
-    if compact {
-        return Vec::new();
-    }
-    let count = ((f32::from(width) - 40.) / 32.).floor().max(1.) as usize;
-    [
-        "ProjectPanel",
-        "project-search",
-        "project-diagnostics",
-        "GitPanel",
-        "OutlinePanel",
-    ]
-    .into_iter()
-    .filter(|key| available_keys.contains(key))
-    .take(count.min(5))
-    .collect()
+fn primary_keys(available_keys: &[&'static str]) -> Vec<&'static str> {
+    ["ProjectPanel", "GitPanel", "workspace_terminal"]
+        .into_iter()
+        .filter(|key| available_keys.contains(key))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn navigation_overflow_keeps_file_entry_and_moves_secondary_tools_first() {
-        let available_keys = [
-            "ProjectPanel",
-            "project-search",
-            "project-diagnostics",
-            "GitPanel",
-            "OutlinePanel",
-        ];
-        assert_eq!(
-            primary_keys(px(300.), false, &available_keys),
-            available_keys
-        );
-        assert_eq!(
-            primary_keys(px(170.), false, &available_keys),
-            vec![
-                "ProjectPanel",
-                "project-search",
-                "project-diagnostics",
-                "GitPanel"
-            ]
-        );
-        assert_eq!(
-            primary_keys(px(80.), false, &available_keys),
-            vec!["ProjectPanel"]
-        );
-        assert!(primary_keys(px(300.), true, &available_keys).is_empty());
-    }
 
     #[test]
-    fn hidden_tools_do_not_consume_navigation_space() {
-        let available_keys = ["ProjectPanel", "GitPanel", "OutlinePanel"];
+    fn primary_tools_follow_availability_and_keep_their_order() {
         assert_eq!(
-            primary_keys(px(140.), false, &available_keys),
-            available_keys
+            primary_keys(&[
+                "OutlinePanel",
+                "workspace_terminal",
+                "project-search",
+                "GitPanel",
+                "project-diagnostics",
+                "ProjectPanel"
+            ]),
+            ["ProjectPanel", "GitPanel", "workspace_terminal"]
         );
         assert_eq!(
-            primary_keys(px(80.), false, &["GitPanel"]),
-            vec!["GitPanel"]
+            primary_keys(&["workspace_terminal", "OutlinePanel"]),
+            ["workspace_terminal"]
         );
-        assert!(primary_keys(px(300.), false, &[]).is_empty());
     }
 }

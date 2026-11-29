@@ -54,6 +54,8 @@ pub struct TerminalMetadata {
     pub worktree_paths: WorktreePaths,
     pub remote_connection: Option<RemoteConnectionOptions>,
     pub working_directory: Option<PathBuf>,
+    pub force_local: bool,
+    pub workspace_id: Option<workspace::WorkspaceId>,
 }
 
 impl TerminalMetadata {
@@ -195,7 +197,7 @@ impl TerminalMetadataStore {
     #[cfg(any(test, feature = "test-support"))]
     pub fn init_global(cx: &mut App) {
         let db_name = TestTerminalMetadataDbName::global(cx);
-        let db = gpui::block_on(db::open_test_db::<TerminalThreadMetadataDb>(&db_name));
+        let db = gpui::block_on(db::open_test_db::<db::AppMigrator>(&db_name));
         let terminal_store = cx.new(|cx| Self::new(TerminalThreadMetadataDb(db), cx));
         cx.set_global(GlobalTerminalMetadataStore(terminal_store));
     }
@@ -207,6 +209,57 @@ impl TerminalMetadataStore {
 
     pub fn global(cx: &App) -> Entity<Self> {
         cx.global::<GlobalTerminalMetadataStore>().0.clone()
+    }
+
+    pub(crate) fn import_legacy_terminals(
+        &mut self,
+        workspace_id: workspace::WorkspaceId,
+        worktree_paths: WorktreePaths,
+        remote_connection: Option<RemoteConnectionOptions>,
+        cx: &mut Context<Self>,
+    ) -> Task<anyhow::Result<()>> {
+        let db = self.db.clone();
+        cx.spawn(async move |this, cx| {
+            let rows = db
+                .write(move |conn| {
+                    conn.with_savepoint("import_legacy_terminals", || {
+                        let pending = conn.select_bound::<i64, (Option<String>, Option<String>)>(
+                            "SELECT working_directory, custom_title FROM pending_sidebar_terminals
+                         WHERE workspace_id = ? ORDER BY item_id",
+                        )?(workspace_id.into())?;
+                        let mut imported = Vec::with_capacity(pending.len());
+                        for (cwd, title) in pending {
+                            let row = TerminalMetadata {
+                                terminal_id: TerminalId::new(),
+                                title: "Terminal".into(),
+                                custom_title: title.map(Into::into),
+                                created_at: Utc::now(),
+                                worktree_paths: worktree_paths.clone(),
+                                remote_connection: remote_connection.clone(),
+                                working_directory: cwd.map(Into::into),
+                                force_local: false,
+                                workspace_id: Some(workspace_id),
+                            };
+                            TerminalThreadMetadataDb::save_on(conn, &row)?;
+                            imported.push(row);
+                        }
+                        conn.exec_bound::<i64>(
+                            "DELETE FROM pending_sidebar_terminals WHERE workspace_id = ?",
+                        )?(workspace_id.into())?;
+                        Ok(imported)
+                    })
+                })
+                .await?;
+            if !rows.is_empty() {
+                this.update(cx, |this, cx| {
+                    for row in rows {
+                        this.cache_terminal_metadata(row);
+                    }
+                    cx.notify();
+                })?;
+            }
+            Ok(())
+        })
     }
 
     pub fn entry(&self, terminal_id: TerminalId) -> Option<&TerminalMetadata> {
@@ -306,6 +359,7 @@ impl TerminalMetadataStore {
     pub fn change_worktree_paths(
         &mut self,
         current_folder_paths: &PathList,
+        workspace_id: Option<workspace::WorkspaceId>,
         remote_connection: Option<&RemoteConnectionOptions>,
         mutate: impl Fn(&mut WorktreePaths),
         cx: &mut Context<Self>,
@@ -317,10 +371,12 @@ impl TerminalMetadataStore {
             .flatten()
             .filter(|id| {
                 self.terminals.get(id).is_some_and(|terminal| {
-                    same_remote_connection_identity(
-                        terminal.remote_connection.as_ref(),
-                        remote_connection,
-                    )
+                    (!current_folder_paths.is_empty()
+                        || workspace_id.is_some() && terminal.workspace_id == workspace_id)
+                        && same_remote_connection_identity(
+                            terminal.remote_connection.as_ref(),
+                            remote_connection,
+                        )
                 })
             })
             .copied()
@@ -333,6 +389,7 @@ impl TerminalMetadataStore {
         for terminal_id in terminal_ids {
             if let Some(mut terminal) = self.terminals.get(&terminal_id).cloned() {
                 mutate(&mut terminal.worktree_paths);
+                terminal.workspace_id = workspace_id;
                 self.save_internal(terminal);
             }
         }
@@ -484,36 +541,68 @@ struct TerminalThreadMetadataDb(ThreadSafeConnection);
 impl Domain for TerminalThreadMetadataDb {
     const NAME: &str = stringify!(TerminalThreadMetadataDb);
 
-    const MIGRATIONS: &[&str] = &[sql!(
-        CREATE TABLE IF NOT EXISTS sidebar_terminal_threads(
-            terminal_id TEXT PRIMARY KEY,
-            title TEXT NOT NULL,
-            custom_title TEXT,
-            created_at TEXT NOT NULL,
-            working_directory TEXT,
-            folder_paths TEXT,
-            folder_paths_order TEXT,
-            main_worktree_paths TEXT,
-            main_worktree_paths_order TEXT,
-            remote_connection TEXT
+    const MIGRATIONS: &[&str] = &[
+        sql!(
+            CREATE TABLE IF NOT EXISTS sidebar_terminal_threads(
+                terminal_id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                custom_title TEXT,
+                created_at TEXT NOT NULL,
+                working_directory TEXT,
+                folder_paths TEXT,
+                folder_paths_order TEXT,
+                main_worktree_paths TEXT,
+                main_worktree_paths_order TEXT,
+                remote_connection TEXT
+            ) STRICT;
+        ),
+        r#"
+        ALTER TABLE sidebar_terminal_threads ADD COLUMN force_local INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE sidebar_terminal_threads ADD COLUMN workspace_id INTEGER;
+        CREATE TABLE pending_sidebar_terminals(
+            workspace_id INTEGER NOT NULL, item_id INTEGER NOT NULL,
+            working_directory TEXT, custom_title TEXT,
+            PRIMARY KEY(workspace_id, item_id)
         ) STRICT;
-    )];
+        INSERT INTO pending_sidebar_terminals
+            SELECT i.workspace_id, i.item_id, t.working_directory_path, t.custom_title
+            FROM items i JOIN terminals t USING(workspace_id, item_id) WHERE i.kind = 'Terminal';
+        INSERT OR IGNORE INTO pending_sidebar_terminals
+            SELECT w.workspace_id, j.atom, t.working_directory_path, t.custom_title
+            FROM workspaces w
+            JOIN kv_store k ON k.key = '"TerminalPanel"-"' || w.workspace_id || '"'
+            JOIN json_tree(CASE WHEN json_valid(k.value) THEN k.value ELSE '{}' END, '$.items') j
+            LEFT JOIN terminals t ON t.workspace_id = w.workspace_id AND t.item_id = j.atom
+            WHERE j.type = 'integer' AND typeof(j.key) = 'integer'
+                AND (j.path = '$.items' OR j.path LIKE '%.Pane.children');
+    "#,
+    ];
 }
 
-db::static_connection!(TerminalThreadMetadataDb, []);
+db::static_connection!(
+    TerminalThreadMetadataDb,
+    [crate::persistence::TerminalDb, db::kvp::KeyValueStore]
+);
 
 impl TerminalThreadMetadataDb {
     pub fn list(&self) -> anyhow::Result<Vec<TerminalMetadata>> {
         self.select::<TerminalMetadata>(
             "SELECT terminal_id, title, custom_title, created_at, \
             working_directory, folder_paths, folder_paths_order, main_worktree_paths, \
-            main_worktree_paths_order, remote_connection \
+            main_worktree_paths_order, remote_connection, force_local, workspace_id \
             FROM sidebar_terminal_threads \
             ORDER BY created_at DESC",
         )?()
     }
 
     pub async fn save(&self, row: TerminalMetadata) -> anyhow::Result<()> {
+        self.write(move |conn| Self::save_on(conn, &row)).await
+    }
+
+    fn save_on(
+        conn: &db::sqlez::connection::Connection,
+        row: &TerminalMetadata,
+    ) -> anyhow::Result<()> {
         let terminal_id = row.terminal_id.to_key_string();
         let title = row.title.to_string();
         let custom_title = row.custom_title.as_ref().map(ToString::to_string);
@@ -542,9 +631,8 @@ impl TerminalThreadMetadataDb {
             .transpose()
             .context("serialize terminal thread remote connection")?;
 
-        self.write(move |conn| {
-            let sql = "INSERT INTO sidebar_terminal_threads(terminal_id, title, custom_title, created_at, working_directory, folder_paths, folder_paths_order, main_worktree_paths, main_worktree_paths_order, remote_connection) \
-                       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
+        let sql = "INSERT INTO sidebar_terminal_threads(terminal_id, title, custom_title, created_at, working_directory, folder_paths, folder_paths_order, main_worktree_paths, main_worktree_paths_order, remote_connection, force_local, workspace_id) \
+                       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
                        ON CONFLICT(terminal_id) DO UPDATE SET \
                            title = excluded.title, \
                            custom_title = excluded.custom_title, \
@@ -554,21 +642,21 @@ impl TerminalThreadMetadataDb {
                            folder_paths_order = excluded.folder_paths_order, \
                            main_worktree_paths = excluded.main_worktree_paths, \
                            main_worktree_paths_order = excluded.main_worktree_paths_order, \
-                           remote_connection = excluded.remote_connection";
-            let mut stmt = Statement::prepare(conn, sql)?;
-            let mut i = stmt.bind(&terminal_id, 1)?;
-            i = stmt.bind(&title, i)?;
-            i = stmt.bind(&custom_title, i)?;
-            i = stmt.bind(&created_at, i)?;
-            i = stmt.bind(&working_directory, i)?;
-            i = stmt.bind(&folder_paths, i)?;
-            i = stmt.bind(&folder_paths_order, i)?;
-            i = stmt.bind(&main_worktree_paths, i)?;
-            i = stmt.bind(&main_worktree_paths_order, i)?;
-            stmt.bind(&remote_connection, i)?;
-            stmt.exec()
-        })
-        .await
+                           remote_connection = excluded.remote_connection, force_local = excluded.force_local, workspace_id = excluded.workspace_id";
+        let mut stmt = Statement::prepare(conn, sql)?;
+        let mut i = stmt.bind(&terminal_id, 1)?;
+        i = stmt.bind(&title, i)?;
+        i = stmt.bind(&custom_title, i)?;
+        i = stmt.bind(&created_at, i)?;
+        i = stmt.bind(&working_directory, i)?;
+        i = stmt.bind(&folder_paths, i)?;
+        i = stmt.bind(&folder_paths_order, i)?;
+        i = stmt.bind(&main_worktree_paths, i)?;
+        i = stmt.bind(&main_worktree_paths_order, i)?;
+        i = stmt.bind(&remote_connection, i)?;
+        i = stmt.bind(&row.force_local, i)?;
+        stmt.bind(&row.workspace_id.map(i64::from), i)?;
+        stmt.exec()
     }
 
     pub async fn delete(&self, terminal_id: TerminalId) -> anyhow::Result<()> {
@@ -602,6 +690,8 @@ impl Column for TerminalMetadata {
         let (remote_connection_json, next): (Option<String>, i32) =
             Column::column(statement, next)?;
 
+        let (force_local, next) = Column::column(statement, next)?;
+        let (workspace_id, next): (Option<i64>, _) = Column::column(statement, next)?;
         let folder_paths = folder_paths_str
             .map(|paths| {
                 PathList::deserialize(&util::path_list::SerializedPathList {
@@ -631,6 +721,8 @@ impl Column for TerminalMetadata {
 
         Ok((
             TerminalMetadata {
+                force_local,
+                workspace_id: workspace_id.map(workspace::WorkspaceId::from_i64),
                 terminal_id: TerminalId::from_key_string(&terminal_id)?,
                 title: SharedString::from(title),
                 custom_title: custom_title
@@ -663,6 +755,8 @@ mod tests {
         let now = Utc::now();
         TerminalMetadata {
             terminal_id: TerminalId::new(),
+            force_local: false,
+            workspace_id: None,
             title: SharedString::from(title.to_string()),
             custom_title: None,
             created_at: now,
@@ -670,6 +764,76 @@ mod tests {
             remote_connection: None,
             working_directory: None,
         }
+    }
+
+    #[gpui::test]
+    async fn test_import_legacy_terminal_layouts_once(cx: &mut TestAppContext) {
+        use db::sqlez::domain::Migrator as _;
+        struct PreviousSidebar;
+        impl Domain for PreviousSidebar {
+            const NAME: &str = TerminalThreadMetadataDb::NAME;
+            const MIGRATIONS: &[&str] = &[TerminalThreadMetadataDb::MIGRATIONS[0]];
+        }
+        type Legacy = (
+            workspace::WorkspaceDb,
+            crate::persistence::TerminalDb,
+            db::kvp::KeyValueStore,
+            PreviousSidebar,
+        );
+        let db = db::open_test_db::<Legacy>(&uuid::Uuid::new_v4().to_string()).await;
+        db.write(|conn| {
+            conn.exec("INSERT INTO workspaces(workspace_id) VALUES(1),(2),(3)")?()?;
+            conn.exec("INSERT INTO panes(pane_id, workspace_id, active) VALUES(1,1,1)")?()?;
+            conn.exec("INSERT INTO items(item_id,workspace_id,pane_id,kind,position,active) VALUES(10,1,1,'Terminal',0,1),(11,1,1,'Editor',1,0)")?()?;
+            conn.exec("INSERT INTO terminals(workspace_id,item_id,working_directory_path,custom_title) VALUES(1,10,'/project/sub','named shell'),(1,11,'/stale',NULL),(1,12,'/other',NULL),(2,10,'/remote','named shell')")?()?;
+            let mut layout = conn.exec_bound::<(&str,&str)>("INSERT INTO kv_store(key,value) VALUES(?,?)")?;
+            layout((r#""TerminalPanel"-"1""#, r#"{"items":{"Group":{"children":[{"Pane":{"children":[10,12],"active_item":12,"pinned_count":1}}],"flexes":[9]}}}"#))?;
+            layout((r#""TerminalPanel"-"2""#, r#"{"items":[10,21],"active_item_id":10}"#))?;
+            layout((r#""TerminalPanel"-"3""#, "{"))?;
+            TerminalThreadMetadataDb::migrate(conn)?;
+            assert_eq!(conn.select::<(i64,i64)>("SELECT workspace_id,item_id FROM pending_sidebar_terminals ORDER BY 1,2")?()?,
+                vec![(1,10),(1,12),(2,10),(2,21)]);
+            anyhow::Ok(())
+        }).await.unwrap();
+
+        let db = TerminalThreadMetadataDb(db);
+        let store = cx.new(|cx| TerminalMetadataStore::new(db.clone(), cx));
+        store.read_with(cx, |store, _| store.reload_task()).await;
+        let paths = WorktreePaths::from_folder_paths(&PathList::new(&["/project"]));
+        let import = |cx: &mut TestAppContext| {
+            store.update(cx, |store, cx| {
+                store.import_legacy_terminals(
+                    workspace::WorkspaceId::from_i64(1),
+                    paths.clone(),
+                    None,
+                    cx,
+                )
+            })
+        };
+        import(cx).await.unwrap();
+        let rows = db.list().unwrap();
+        assert_eq!(rows.len(), 2);
+        let named = rows
+            .iter()
+            .find(|row| row.custom_title.as_deref() == Some("named shell"))
+            .unwrap();
+        assert_eq!(
+            named.working_directory.as_deref(),
+            Some(Path::new("/project/sub"))
+        );
+        assert_eq!(named.worktree_paths, paths);
+        let id = named.terminal_id;
+        store.update(cx, |store, cx| store.delete(id, cx));
+        cx.run_until_parked();
+        import(cx).await.unwrap();
+        assert_eq!(db.list().unwrap().len(), 1);
+        assert!(store.read_with(cx, |store, _| store.entry(id).is_none()));
+        assert_eq!(
+            db.select::<i64>("SELECT DISTINCT workspace_id FROM pending_sidebar_terminals")
+                .unwrap()()
+            .unwrap(),
+            vec![2]
+        );
     }
 
     #[test]
@@ -765,6 +929,7 @@ mod tests {
             TerminalMetadataStore::global(cx).update(cx, |store, cx| {
                 store.change_worktree_paths(
                     &old_folder_paths,
+                    None,
                     None,
                     |paths| {
                         paths.add_path(new_main_path, new_folder_path);

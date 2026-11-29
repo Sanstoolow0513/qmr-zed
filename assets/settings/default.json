@@ -585,12 +585,6 @@
   "fullscreen_mode": "native",
   // Titlebar related settings
   "title_bar": {
-    // Whether to show git status indicators on the branch icon in the titlebar.
-    "show_branch_status_icon": false,
-    // Whether to show the branch name button in the titlebar.
-    "show_branch_name": true,
-    // Whether to show the worktree name button in the titlebar.
-    "show_worktree_name": true,
     // Whether to show the project host and name in the titlebar.
     "show_project_items": true,
     // Whether to show onboarding banners in the titlebar.
@@ -602,8 +596,6 @@
     // Whether to show the sign in button in the titlebar.
     // Sign-in is removed from this fork; the button stays hidden.
     "show_sign_in": false,
-    // Whether to show the menus in the titlebar.
-    "show_menus": false,
     // Whether to open the menus in the titlebar on hover.
     "open_menus_on_hover": false,
     // The layout of window control buttons in the title bar (Linux only).
@@ -721,12 +713,8 @@
   "gutter": {
     // Whether to show line numbers in the gutter.
     "line_numbers": true,
-    // Whether to show runnables buttons in the gutter.
-    "runnables": true,
     // Whether to show bookmarks in the gutter.
     "bookmarks": true,
-    // Whether to show breakpoints in the gutter.
-    "breakpoints": true,
     // Whether to show fold buttons in the gutter.
     "folds": true,
     // Minimum number of characters to reserve space for in the gutter.
@@ -819,7 +807,6 @@
     // Toggle certain types of hints on and off, all switched on by default.
     "show_type_hints": true,
     "show_parameter_hints": true,
-    "show_value_hints": true,
     // Corresponds to null/None LSP hint type value.
     "show_other_hints": true,
     // Whether to show a background for inlay hints.
@@ -846,8 +833,6 @@
   // Can be a combination of "left", "right" and "bottom".
   "resize_all_panels_in_dock": ["left"],
   "project_panel": {
-    // Whether to show the project panel button in the tools navigation
-    "button": true,
     // Whether to hide the gitignore entries in the project panel.
     "hide_gitignore": false,
     // Delay in milliseconds before tooltips appear for project panel titles.
@@ -1048,8 +1033,6 @@
     "default_width": 240,
   },
   "git_panel": {
-    // Whether to show the git panel button in the tools navigation.
-    "button": true,
     // Where to dock the git panel. Can be 'left' or 'right'.
     "dock": "right",
     // Default width of the git panel.
@@ -1135,7 +1118,6 @@
     "default_width": 300
   },
   "workspace_terminal": {
-    "button": true,
     "dock": "left",
     "flexible": true,
     "default_width": 640,
@@ -1417,8 +1399,6 @@
   //
   // A value of 0 disables modelines support.
   "modeline_lines": 5,
-  // What debuggers are preferred by default for all languages.
-  "debuggers": [],
   // Whether to enable word diff highlighting in the editor.
   //
   // When enabled, changed words within modified lines are highlighted
@@ -1593,25 +1573,6 @@
     "path_style": "file_name_first",
     // Whether to show the stage and restore buttons on diff hunks.
     "show_stage_restore_buttons": true,
-    // Directory where git worktrees are created, relative to the repository
-    // working directory.
-    //
-    // When the resolved directory is outside the project root, the
-    // project's directory name is automatically appended so that
-    // sibling repos don't collide. For example, with the default
-    // "../worktrees" and a project at ~/code/zed, worktrees are
-    // created under ~/code/worktrees/zed/.
-    //
-    // When the resolved directory is inside the project root, no
-    // extra component is added (it's already project-scoped).
-    //
-    // Examples:
-    //   "../worktrees" — ~/code/worktrees/<project>/ (default)
-    //   ".git/zed-worktrees" — <project>/.git/zed-worktrees/
-    //   "my-worktrees" — <project>/my-worktrees/
-    //
-    // Trailing slashes are ignored.
-    "worktree_directory": "../worktrees",
   },
   // The list of custom Git hosting providers.
   "git_hosting_providers": [
@@ -1675,20 +1636,6 @@
     //         }
     //     }
     "shell": "system",
-    // Where to dock terminals panel. Can be `left`, `right`, `bottom`.
-    "dock": "bottom",
-    // Whether the terminal panel should open on startup.
-    //
-    // Default: false
-    "starts_open": false,
-    // Whether the terminal panel should use flexible (proportional) sizing.
-    //
-    // Default: true
-    "flexible": true,
-    // Default width when the terminal is docked to the left or right.
-    "default_width": 640,
-    // Default height when the terminal is docked to the bottom.
-    "default_height": 320,
     // What working directory to use when launching the terminal.
     // May take 5 values:
     // 1. Use the current file's directory, falling back to the project
@@ -1761,8 +1708,6 @@
     // instead, and hyperlinks can still be opened with shift-cmd-click
     // (shift-ctrl-click).
     "open_links_in_mouse_mode": true,
-    // Whether to show the terminal entry in the tools menu
-    "button": true,
     // Any key-value pairs added to this list will be added to the terminal's
     // environment. Use `:` to separate multiple values.
     "env": {
@@ -1912,27 +1857,10 @@
     // Timeout for hover and Cmd-click path hyperlink discovery in milliseconds. Specifying a
     // timeout of `0` will disable path hyperlinking in terminal.
     "path_hyperlink_timeout_ms": 1,
-    // Whether to show a badge on the terminal panel icon with the count of open terminals.
-    "show_count_badge": false,
     // Whether to invoke the OS-specific alert sound when the terminal bell (BEL character) is printed.
     "bell": "off",
   },
   "code_actions_on_format": {},
-  // Settings related to running tasks.
-  "tasks": {
-    "variables": {},
-    "enabled": true,
-    // Use LSP tasks over Zed language extension ones.
-    // If no LSP tasks are returned due to error/timeout or regular execution,
-    // Zed language extension tasks will be used instead.
-    //
-    // Other Zed tasks will still be shown:
-    // * Zed task from either of the task config file
-    // * Zed task from history (e.g. one-off task was spawned before)
-    //
-    // Default: true
-    "prefer_lsp": true,
-  },
   // An object whose keys are language names, and whose values
   // are arrays of filenames or extensions of files that should
   // use those languages.
@@ -2108,7 +2036,6 @@
       "code_actions_on_format": {
         "source.organizeImports": true,
       },
-      "debuggers": ["Delve"],
     },
     "GraphQL": {
       "format_on_save": "on",
@@ -2204,7 +2131,6 @@
           "name": "ruff",
         },
       },
-      "debuggers": ["Debugpy"],
       "language_servers": ["basedpyright", "ruff", "!ty", "!pyrefly", "!pyright", "!pylsp", "..."],
     },
     "Ruby": {
@@ -2221,7 +2147,6 @@
     },
     "Rust": {
       "format_on_save": "on",
-      "debuggers": ["CodeLLDB"],
     },
     "SCSS": {
       "prettier": {
@@ -2329,8 +2254,6 @@
   "lsp": {
     // Specify the LSP name as a key here.
     // "rust-analyzer": {
-    //     // A special flag for rust-analyzer integration, to use server-provided tasks
-    //     enable_lsp_tasks": true,
     //     // These initialization options are merged into Zed's defaults
     //     "initialization_options": {
     //         "check": {
@@ -2338,15 +2261,6 @@
     //         }
     //     }
     // }
-  },
-  // DAP Specific settings.
-  "dap": {
-    // Specify the DAP name as a key here.
-    "CodeLLDB": {
-      "env": {
-        "RUST_LOG": "info",
-      },
-    },
   },
   // Common language server settings.
   "global_lsp_settings": {
@@ -2543,15 +2457,6 @@
   "ssh_connections": [],
   // Whether to read ~/.ssh/config for ssh connection sources.
   "read_ssh_config": true,
-  "debugger": {
-    "stepping_granularity": "line",
-    "save_breakpoints": true,
-    "timeout": 2000,
-    "dock": "bottom",
-    "log_dap_communications": true,
-    "format_dap_log_messages": true,
-    "button": true,
-  },
   // Configures any number of settings profiles that are temporarily applied
   // when selected from `settings profile selector: toggle`.
   //

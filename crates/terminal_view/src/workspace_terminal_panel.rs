@@ -39,7 +39,11 @@ gpui::actions!(
     [
         /// Creates a terminal in the active workspace.
         NewTerminal,
+        /// Shows or hides the workspace terminal panel.
+        #[action(deprecated_aliases = ["terminal_panel::Toggle"])]
+        Toggle,
         /// Toggles focus on the workspace terminal panel.
+        #[action(deprecated_aliases = ["terminal_panel::ToggleFocus"])]
         ToggleFocus,
         /// Searches the active workspace terminal.
         ToggleSearch,
@@ -93,6 +97,7 @@ pub struct WorkspaceTerminalInfo {
     pub working_directory: Option<PathBuf>,
 }
 struct WorkspaceTerminal {
+    force_local: bool,
     view: Entity<TerminalView>,
     title_editor: Option<Entity<Editor>>,
     title_editor_initial_title: Option<String>,
@@ -195,26 +200,35 @@ pub struct WorkspaceTerminalPanel {
 pub fn init(cx: &mut App) {
     crate::terminal_metadata_store::init(cx);
     cx.observe_new(|workspace: &mut Workspace, _, _| {
-        workspace.register_action(|workspace, _: &NewTerminal, window, cx| {
-            if let Some(panel) = workspace.panel::<WorkspaceTerminalPanel>(cx) {
-                panel.update(cx, |panel, cx| {
-                    panel.new_terminal(Some(workspace), window, cx)
-                });
-                workspace.focus_panel::<WorkspaceTerminalPanel>(window, cx);
-            }
+        workspace.register_action(|ws, _: &NewTerminal, window, cx| {
+            WorkspaceTerminalPanel::open_shell(ws, None, false, window, cx)
         });
-        workspace.register_action(
-            |workspace, _: &workspace::NewWorkspaceTerminal, window, cx| {
-                if let Some(panel) = workspace.panel::<WorkspaceTerminalPanel>(cx) {
-                    panel.update(cx, |panel, cx| {
-                        panel.new_terminal(Some(workspace), window, cx)
-                    });
-                    workspace.focus_panel::<WorkspaceTerminalPanel>(window, cx);
+        workspace.register_action(|ws, _: &workspace::NewWorkspaceTerminal, window, cx| {
+            WorkspaceTerminalPanel::open_shell(ws, None, false, window, cx)
+        });
+        workspace.register_action(|ws, action: &workspace::NewTerminal, window, cx| {
+            WorkspaceTerminalPanel::open_shell(ws, None, action.local, window, cx)
+        });
+        workspace.register_action(|ws, action: &workspace::OpenTerminal, window, cx| {
+            WorkspaceTerminalPanel::open_shell(
+                ws,
+                Some(action.working_directory.clone()),
+                action.local,
+                window,
+                cx,
+            )
+        });
+        workspace.register_action(|ws, _: &Toggle, window, cx| {
+            WorkspaceTerminalPanel::with_panel(ws, window, cx, |_, ws, window, cx| {
+                if !ws.toggle_panel_focus::<WorkspaceTerminalPanel>(window, cx) {
+                    ws.close_panel::<WorkspaceTerminalPanel>(window, cx);
                 }
-            },
-        );
-        workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
-            workspace.toggle_panel_focus::<WorkspaceTerminalPanel>(window, cx);
+            });
+        });
+        workspace.register_action(|ws, _: &ToggleFocus, window, cx| {
+            WorkspaceTerminalPanel::with_panel(ws, window, cx, |_, ws, window, cx| {
+                ws.toggle_panel_focus::<WorkspaceTerminalPanel>(window, cx);
+            });
         });
     })
     .detach();
@@ -288,6 +302,20 @@ impl WorkspaceTerminalPanel {
                 (store, reload)
             })?;
             reload.await;
+            if let Some(workspace_id) = workspace_id {
+                let (paths, host) = workspace.read_with(cx, |ws, cx| {
+                    let project = ws.project().read(cx);
+                    (
+                        project.worktree_paths(cx),
+                        project.remote_connection_options(cx),
+                    )
+                })?;
+                store
+                    .update(cx, |store, cx| {
+                        store.import_legacy_terminals(workspace_id, paths, host, cx)
+                    })
+                    .await?;
+            }
             workspace.update_in(cx, |workspace, window, cx| {
                 if let Some(panel) = workspace.panel::<Self>(cx) {
                     return panel;
@@ -302,7 +330,13 @@ impl WorkspaceTerminalPanel {
                 if let Some(metadata) = metadata.filter(|metadata| {
                     let project = workspace.project().read(cx);
                     metadata.folder_paths() == project.worktree_paths(cx).folder_path_list()
-                        && metadata.remote_connection == project.remote_connection_options(cx)
+                        && remote::same_remote_connection_identity(
+                            metadata.remote_connection.as_ref(),
+                            project.remote_connection_options(cx).as_ref(),
+                        )
+                        && (!metadata.folder_paths().is_empty()
+                            || metadata.workspace_id.is_none()
+                            || metadata.workspace_id == workspace.database_id())
                 }) {
                     panel.update(cx, |panel, cx| {
                         panel.restore_terminal(metadata, false, Some(workspace), window, cx)
@@ -390,14 +424,52 @@ impl WorkspaceTerminalPanel {
         cx.notify();
     }
 
-    fn create_terminal_shell(
-        &mut self,
-        directory: Option<PathBuf>,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<Entity<terminal::Terminal>>> {
-        self.project.update(cx, |project, cx| {
-            project.create_terminal_shell(directory, cx)
-        })
+    fn with_panel(
+        workspace: &mut Workspace,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+        callback: impl FnOnce(Entity<Self>, &mut Workspace, &mut Window, &mut Context<Workspace>)
+        + 'static,
+    ) {
+        if let Some(panel) = workspace.panel::<Self>(cx) {
+            callback(panel, workspace, window, cx);
+        } else {
+            let workspace = cx.weak_entity();
+            window
+                .spawn(cx, async move |cx| {
+                    let panel = Self::load(workspace.clone(), cx.clone()).await?;
+                    workspace.update_in(cx, |workspace, window, cx| {
+                        callback(panel, workspace, window, cx);
+                    })?;
+                    anyhow::Ok(())
+                })
+                .detach_and_log_err(cx);
+        }
+    }
+
+    fn open_shell(
+        workspace: &mut Workspace,
+        cwd: Option<PathBuf>,
+        local: bool,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        let cwd = cwd.or_else(|| {
+            if local && workspace.project().read(cx).is_via_remote_server() {
+                None
+            } else {
+                crate::default_working_directory(workspace, cx)
+            }
+        });
+        Self::with_panel(
+            workspace,
+            window,
+            cx,
+            move |panel, workspace, window, cx| {
+                panel.update(cx, |panel, cx| panel.new_shell(cwd, local, window, cx));
+                workspace.focus_panel::<Self>(window, cx);
+            },
+        );
     }
 
     fn play_terminal_notification_sound(&self, visible: bool, cx: &mut App) {
@@ -415,22 +487,62 @@ impl WorkspaceTerminalPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.supports_terminal(cx) {
-            return;
-        }
-        let working_directory = self.terminal_working_directory(workspace, cx);
-        if !self.pending_terminal_spawns.is_empty() {
+        let cwd = self.terminal_working_directory(workspace, cx);
+        self.new_shell(cwd, false, window, cx);
+    }
+
+    pub fn run_shell_command(
+        workspace: &mut Workspace,
+        command: String,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) {
+        Self::with_panel(
+            workspace,
+            window,
+            cx,
+            move |panel, workspace, window, cx| {
+                let cwd = workspace.project().read(cx).first_project_directory(cx);
+                panel.update(cx, |panel, cx| {
+                    panel.spawn_terminal(
+                        TerminalId::new(),
+                        false,
+                        cwd,
+                        None,
+                        None,
+                        None,
+                        true,
+                        false,
+                        Some(command),
+                        window,
+                        cx,
+                    );
+                });
+                workspace.open_panel::<Self>(window, cx);
+            },
+        );
+    }
+
+    fn new_shell(
+        &mut self,
+        working_directory: Option<PathBuf>,
+        force_local: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.project.read(cx).supports_terminal(cx) {
             return;
         }
         self.spawn_terminal(
             TerminalId::new(),
+            force_local,
             working_directory,
             None,
             None,
             None,
             true,
             true,
-            true,
+            Self::terminal_init_command(true, cx),
             window,
             cx,
         );
@@ -445,18 +557,19 @@ impl WorkspaceTerminalPanel {
             .unwrap_or_else(|| self.default_terminal_working_directory(cx))
     }
     pub fn supports_terminal(&self, cx: &App) -> bool {
-        self.has_open_project(cx) && self.project.read(cx).supports_terminal(cx)
+        self.project.read(cx).supports_terminal(cx)
     }
     fn spawn_terminal(
         &mut self,
         terminal_id: TerminalId,
+        force_local: bool,
         working_directory: Option<PathBuf>,
         custom_title: Option<SharedString>,
         initial_title: Option<SharedString>,
         created_at: Option<DateTime<Utc>>,
         select: bool,
         focus: bool,
-        run_init_command: bool,
+        init_command: Option<String>,
 
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -466,10 +579,10 @@ impl WorkspaceTerminalPanel {
             self.requested_terminal = Some(terminal_id);
         }
         let terminal_working_directory = working_directory.clone();
-        let init_command = Self::terminal_init_command(run_init_command, cx);
-        let terminal_task = self.create_terminal_shell(working_directory, cx);
+        let terminal_task = self.project.update(cx, |project, cx| {
+            project.create_shell_at(working_directory, force_local, cx)
+        });
         let workspace = self.workspace.clone();
-        let workspace_id = self.workspace_id;
         let project = self.project.downgrade();
 
         cx.spawn_in(window, async move |this, cx| {
@@ -495,14 +608,14 @@ impl WorkspaceTerminalPanel {
                 }
                 let terminal_for_init_command = terminal.clone();
                 let terminal_view = cx.new(|cx| {
-                    let mut view =
-                        TerminalView::new(terminal, workspace, workspace_id, project, window, cx);
+                    let mut view = TerminalView::new(terminal, workspace, project, window, cx);
                     view.set_show_workspace_actions(false, cx);
                     view
                 });
                 let select = select && this.requested_terminal == Some(terminal_id);
                 this.insert_terminal(
                     terminal_id,
+                    force_local,
                     terminal_view,
                     terminal_working_directory,
                     custom_title,
@@ -586,6 +699,7 @@ impl WorkspaceTerminalPanel {
     fn insert_terminal(
         &mut self,
         terminal_id: TerminalId,
+        force_local: bool,
         terminal_view: Entity<TerminalView>,
         working_directory: Option<PathBuf>,
         custom_title: Option<SharedString>,
@@ -648,6 +762,7 @@ impl WorkspaceTerminalPanel {
             .map(|title| title.to_string())
             .unwrap_or_default();
         let mut terminal = WorkspaceTerminal {
+            force_local,
             view: terminal_view,
             title_editor: None,
             title_editor_initial_title: None,
@@ -742,6 +857,7 @@ impl WorkspaceTerminalPanel {
         TerminalMetadataStore::global(cx).update(cx, |store, cx| {
             store.change_worktree_paths(
                 old_folder_paths,
+                self.workspace_id,
                 remote_connection.as_ref(),
                 |paths| {
                     for (main_path, folder_path) in &added_pairs {
@@ -777,6 +893,8 @@ impl WorkspaceTerminalPanel {
         let terminal = self.terminals.get(&terminal_id)?;
         let project = self.project.read(cx);
         Some(TerminalMetadata {
+            force_local: terminal.force_local,
+            workspace_id: self.workspace_id,
             terminal_id,
             title: terminal.terminal_title(cx),
             custom_title: terminal.custom_title(cx),
@@ -812,13 +930,14 @@ impl WorkspaceTerminalPanel {
         let initial_title = Self::terminal_restore_initial_title(&metadata);
         self.spawn_terminal(
             metadata.terminal_id,
+            metadata.force_local,
             working_directory,
             metadata.custom_title.clone(),
             initial_title,
             Some(metadata.created_at),
             true,
             focus,
-            true,
+            Self::terminal_init_command(true, cx),
             window,
             cx,
         );
@@ -833,6 +952,9 @@ impl WorkspaceTerminalPanel {
             return Some(working_directory);
         }
 
+        if metadata.force_local && self.project.read(cx).is_via_remote_server() {
+            return None;
+        }
         if let Some(workspace) = workspace {
             return crate::default_working_directory(workspace, cx);
         }
@@ -1244,9 +1366,6 @@ impl WorkspaceTerminalPanel {
             .upgrade()
             .and_then(|workspace| crate::default_working_directory(workspace.read(cx), cx))
     }
-    fn has_open_project(&self, cx: &App) -> bool {
-        self.project.read(cx).visible_worktrees(cx).next().is_some()
-    }
     pub fn has_terminal(&self, terminal_id: TerminalId) -> bool {
         self.terminals.contains_key(&terminal_id)
     }
@@ -1387,16 +1506,14 @@ impl Panel for WorkspaceTerminalPanel {
             settings.workspace_terminal.get_or_insert_default().flexible = Some(flexible)
         });
     }
-    fn icon(&self, _: &Window, cx: &App) -> Option<IconName> {
-        WorkspaceTerminalSettings::get_global(cx)
-            .button
-            .then_some(IconName::Terminal)
+    fn icon(&self, _: &Window, _: &App) -> Option<IconName> {
+        Some(IconName::Terminal)
     }
     fn icon_tooltip(&self, _: &Window, cx: &App) -> Option<&'static str> {
         Some(i18n::static_text("Workspace Terminals", cx))
     }
     fn toggle_action(&self) -> Box<dyn Action> {
-        Box::new(ToggleFocus)
+        Box::new(Toggle)
     }
     fn is_zoomed(&self, _: &Window, _: &App) -> bool {
         self.zoomed
@@ -1554,7 +1671,6 @@ mod tests {
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             editor::init(cx);
             search::init(cx);
-            crate::init(cx);
             init(cx);
         });
     }
@@ -1581,7 +1697,6 @@ mod tests {
                 TerminalView::new(
                     terminal,
                     panel.workspace.clone(),
-                    panel.workspace_id,
                     panel.project.downgrade(),
                     window,
                     cx,
@@ -1589,6 +1704,7 @@ mod tests {
             });
             panel.insert_terminal(
                 terminal_id,
+                false,
                 view,
                 None,
                 None,
@@ -1688,6 +1804,7 @@ mod tests {
             let saved: Vec<_> = ["Build", "Server"]
                 .into_iter()
                 .map(|title| TerminalMetadata {
+                    force_local: false,
                     terminal_id: TerminalId::new(),
                     custom_title: Some(title.into()),
                     working_directory: Some(path!("/project/subdirectory").into()),
@@ -1695,6 +1812,7 @@ mod tests {
                 })
                 .collect();
             let remote = TerminalMetadata {
+                force_local: false,
                 terminal_id: TerminalId::new(),
                 remote_connection: Some(remote::RemoteConnectionOptions::Ssh(
                     remote::SshConnectionOptions {

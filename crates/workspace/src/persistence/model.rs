@@ -13,10 +13,7 @@ use db::sqlez::{
 use gpui::{AsyncWindowContext, Entity, WeakEntity, WindowId};
 
 use language::{Toolchain, ToolchainScope};
-use project::{
-    Project, ProjectGroupKey, bookmark_store::SerializedBookmark,
-    debugger::breakpoint_store::SourceBreakpoint,
-};
+use project::{Project, ProjectGroupKey, bookmark_store::SerializedBookmark};
 use remote::RemoteConnectionOptions;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -144,7 +141,6 @@ pub(crate) struct SerializedWorkspace {
     pub(crate) docks: DockStructure,
     pub(crate) session_id: Option<String>,
     pub(crate) bookmarks: BTreeMap<Arc<Path>, Vec<SerializedBookmark>>,
-    pub(crate) breakpoints: BTreeMap<Arc<Path>, Vec<SourceBreakpoint>>,
     pub(crate) user_toolchains: BTreeMap<ToolchainScope, IndexSet<Toolchain>>,
     pub(crate) recent_navigation_history: Vec<PathBuf>,
     pub(crate) window_id: Option<u64>,
@@ -364,8 +360,13 @@ impl SerializedPane {
         let mut active_item_index = None;
         let mut preview_item_index = None;
         for (index, item) in self.children.iter().enumerate() {
+            if &*item.kind == "Terminal" {
+                // The database migration captured this shell before workspace restoration.
+                item_tasks.push(None);
+                continue;
+            }
             let project = project.clone();
-            item_tasks.push(pane.update_in(cx, |_, window, cx| {
+            item_tasks.push(Some(pane.update_in(cx, |_, window, cx| {
                 SerializableItemRegistry::deserialize(
                     &item.kind,
                     project,
@@ -375,7 +376,7 @@ impl SerializedPane {
                     window,
                     cx,
                 )
-            })?);
+            })?));
             if item.active {
                 active_item_index = Some(index);
             }
@@ -385,8 +386,15 @@ impl SerializedPane {
         }
 
         let mut items = Vec::new();
-        for item_handle in futures::future::join_all(item_tasks).await {
-            let item_handle = item_handle.log_err();
+        let restored_items =
+            futures::future::join_all(item_tasks.into_iter().map(|task| async move {
+                match task {
+                    Some(task) => task.await.log_err(),
+                    None => None,
+                }
+            }))
+            .await;
+        for item_handle in restored_items {
             items.push(item_handle.clone());
 
             if let Some(item_handle) = item_handle {

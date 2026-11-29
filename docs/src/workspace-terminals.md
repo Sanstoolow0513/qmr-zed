@@ -14,10 +14,11 @@ the editor beside it. The hide button in the terminal header keeps its process
 running; selecting the terminal in the sidebar shows it again. The close button
 ends the session.
 
-The regular [Terminal Panel](./terminal.md) remains available for tasks and its
-existing terminal sessions through the tools menu. Click a workspace terminal's
-title to rename it; use
-{#action workspace_terminal::ToggleSearch} to search its output.
+The **Workspace Terminals** button opens or hides the panel. The file tree, Git
+panel and terminal buttons stay visible when the right dock is closed. Open
+Outline, Project Search and Project Diagnostics from **More**. Click a terminal
+title to rename it. Use {#action workspace_terminal::ToggleSearch} to search
+its output.
 
 {#action workspace_sidebar::ToggleTerminalSwitcher} switches between terminal
 sessions. Closing a terminal does not delete its Git worktree or project files.
@@ -62,8 +63,10 @@ panel settings to `workspace_sidebar` and `workspace_terminal`. Explicit new
 settings take precedence. Saved terminal identifiers, titles, paths and panel
 selection remain compatible with the previous version.
 
-The window no longer has a bottom status bar. Project tools appear above the
-right-hand panel, or in the title bar's tools menu when that panel is hidden.
+On upgrade, saved shell sessions from the former terminal panel and editor tabs
+appear under their respective projects with their recorded directory and custom
+title. Select a migrated session to start a new shell. Migration runs once for
+each saved session.
 The editor toolbar shows the current line and column and the file's language
 beside the existing editor controls. Click the position to jump to a line, or
 the language to change the file's language mode. Encoding and line endings are

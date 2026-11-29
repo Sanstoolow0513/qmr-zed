@@ -245,18 +245,6 @@ Zed has three dock positions: left, bottom, and right. Panels can be moved betwe
 
 > **Tip:** IntelliJ has an "Override IDE shortcuts" setting that lets terminal shortcuts like `Ctrl+Left/Right` work normally. In Zed, terminal keybindings are separate—check your keymap if familiar shortcuts aren't working in the terminal panel.
 
-### Debugging
-
-Both IntelliJ and Zed offer integrated debugging, but the experience differs:
-
-- Zed's [debugger](../debugger.md) uses the Debug Adapter Protocol (DAP), supporting multiple languages
-- Set breakpoints with `Ctrl+F8`
-- Start debugging with `Alt+Shift+F9`
-- Step through code with `F7` (step into), `F8` (step over), `Shift+F8` (step out)
-- Continue execution with `F9`
-
-The Debug Panel (`Cmd+5`) shows variables, call stack, and breakpoints—similar to IntelliJ's Debug tool window.
-
 ### Extensions vs. Plugins
 
 IntelliJ has a large plugin catalog covering everything from language support to database tools to deployment integrations.
@@ -346,7 +334,6 @@ Now that you're set up, here are some resources to help you get the most out of 
 
 - [All Settings](../reference/all-settings.md) — Customize settings, themes, and editor behavior
 - [Key Bindings](../key-bindings.md) — Learn how to customize and extend your keymap
-- [Tasks](../tasks.md) — Set up build and run commands for your projects
 - [AI Features](../ai/overview.md) — Explore Zed's AI capabilities beyond code completion
 - [Collaboration](../collaboration/overview.md) — Share your projects and code together in real time
 - [Languages](../languages.md) — Language-specific setup guides, including Java and Kotlin

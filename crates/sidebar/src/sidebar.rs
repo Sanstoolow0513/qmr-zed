@@ -7,6 +7,7 @@ use gpui::{
     ListState, Render, Subscription, TaskExt, WeakEntity, Window, prelude::*,
 };
 use platform_title_bar::apply_title_bar_insets;
+use project::git_store::{GitStoreEvent, Repository, RepositoryEvent};
 use recent_projects::sidebar_recent_projects::SidebarRecentProjects;
 use remote::RemoteConnectionOptions;
 use serde::{Deserialize, Serialize};
@@ -44,6 +45,7 @@ enum Entry {
         key: ProjectGroupKey,
         title: SharedString,
         expanded: bool,
+        branch: Option<(Entity<Workspace>, Entity<Repository>, SharedString)>,
     },
     Terminal {
         key: ProjectGroupKey,
@@ -166,8 +168,8 @@ impl Sidebar {
         let Some(multi_workspace) = self.multi_workspace.upgrade() else {
             return;
         };
-        let groups = multi_workspace.read(cx).project_groups(cx);
-        let current = multi_workspace.read(cx).workspace();
+        let mut groups = multi_workspace.read(cx).project_groups(cx);
+        let current = multi_workspace.read(cx).workspace().clone();
         let active_workspace_terminal = Some((
             current.entity_id(),
             current
@@ -186,6 +188,14 @@ impl Sidebar {
         }
         let query = self.filter_editor.read(cx).text(cx).to_lowercase();
         let store = TerminalMetadataStore::global(cx);
+        let current_key = current.read(cx).project_group_key(cx);
+        if current_key.path_list().is_empty() {
+            groups.push(workspace::ProjectGroup {
+                key: current_key,
+                workspaces: vec![current.clone()],
+                expanded: true,
+            });
+        }
         let mut entries = Vec::new();
         let mut seen = HashSet::new();
         let mut observed = HashSet::new();
@@ -233,6 +243,13 @@ impl Sidebar {
                         .clone(),
                     host.as_ref(),
                 ) {
+                    if group.key.path_list().is_empty()
+                        && !live.contains_key(&terminal.terminal_id)
+                        && (terminal.workspace_id.is_none()
+                            || terminal.workspace_id != workspace.read(cx).database_id())
+                    {
+                        continue;
+                    }
                     if !terminals
                         .iter()
                         .any(|entry| entry.terminal_id == terminal.terminal_id)
@@ -251,10 +268,65 @@ impl Sidebar {
                         .ordered_paths()
                         .any(|path| path.to_string_lossy().to_lowercase().contains(&query))
             });
-            if !project_matches && terminals.is_empty() {
+            if (!project_matches || group.key.path_list().is_empty()) && terminals.is_empty() {
                 continue;
             }
+            let branch = multi_workspace
+                .read(cx)
+                .last_active_workspace_for_group(&group.key, cx)
+                .or_else(|| group.workspaces.first().cloned())
+                .and_then(|workspace| {
+                    let project = workspace.read(cx).project().read(cx);
+                    let repository = project.active_repository(cx).or_else(|| {
+                        project.visible_worktrees(cx).find_map(|worktree| {
+                            let path = project.project_path_for_absolute_path(
+                                &worktree.read(cx).abs_path(),
+                                cx,
+                            )?;
+                            project
+                                .git_store()
+                                .read(cx)
+                                .repository_and_path_for_project_path(&path, cx)
+                                .map(|(repo, _)| repo)
+                        })
+                    });
+                    let git_store = project.git_store().clone();
+                    observed.insert(git_store.entity_id());
+                    self.observed
+                        .entry(git_store.entity_id())
+                        .or_insert_with(|| {
+                            cx.subscribe(&git_store, |_, _, event, cx| {
+                                if matches!(
+                                    event,
+                                    GitStoreEvent::ActiveRepositoryChanged(_)
+                                        | GitStoreEvent::RepositoryAdded
+                                        | GitStoreEvent::RepositoryRemoved(_)
+                                        | GitStoreEvent::RepositoryUpdated(
+                                            _,
+                                            RepositoryEvent::HeadChanged
+                                                | RepositoryEvent::BranchListChanged,
+                                            _
+                                        )
+                                ) {
+                                    Self::schedule_update_entries(cx);
+                                }
+                            })
+                        });
+                    let repository = repository?;
+                    let repo = repository.read(cx);
+                    let name = repo
+                        .branch
+                        .as_ref()
+                        .map(|branch| branch.name().to_owned())
+                        .or_else(|| {
+                            repo.head_commit
+                                .as_ref()
+                                .map(|head| head.sha.chars().take(8).collect())
+                        })?;
+                    Some((workspace, repository, SharedString::from(name)))
+                });
             entries.push(Entry::Project {
+                branch,
                 key: group.key.clone(),
                 title,
                 expanded: group.expanded,
@@ -264,11 +336,15 @@ impl Sidebar {
                     if !seen.insert(metadata.terminal_id) {
                         continue;
                     }
-                    let (workspace, notified) = live
-                        .get(&metadata.terminal_id)
-                        .map_or((None, false), |(workspace, notified)| {
-                            (Some(workspace.clone()), *notified)
-                        });
+                    let (workspace, notified) = live.get(&metadata.terminal_id).map_or_else(
+                        || {
+                            (
+                                group.key.path_list().is_empty().then(|| current.clone()),
+                                false,
+                            )
+                        },
+                        |(workspace, notified)| (Some(workspace.clone()), *notified),
+                    );
                     entries.push(Entry::Terminal {
                         key: group.key.clone(),
                         metadata,
@@ -604,7 +680,9 @@ impl Sidebar {
         };
         let selected = self.selection == Some(index);
         match entry {
-            Entry::Project { key, title, .. } => {
+            Entry::Project {
+                key, title, branch, ..
+            } => {
                 let expanded = !self.is_group_collapsed(&key, cx);
                 let toggle_key = key.clone();
                 let new_key = key.clone();
@@ -644,6 +722,30 @@ impl Sidebar {
                             .overflow_hidden()
                             .child(Label::new(title).truncate()),
                     )
+                    .when_some(branch, |row, (workspace, repository, name)| {
+                        let workspace = workspace.downgrade();
+                        let label = util::truncate_and_trailoff(&name, 24);
+                        row.child(
+                            PopoverMenu::new(("project-branch", index))
+                                .menu(move |window, cx| {
+                                    git_ui_core::build_branch_picker(
+                                        workspace.clone(),
+                                        Some(repository.clone()),
+                                        window,
+                                        cx,
+                                    )
+                                })
+                                .trigger_with_tooltip(
+                                    Button::new(("project-branch-trigger", index), label)
+                                        .start_icon(
+                                            Icon::new(IconName::GitBranch).size(IconSize::XSmall),
+                                        )
+                                        .label_size(LabelSize::Small)
+                                        .color(Color::Muted),
+                                    Tooltip::text(name),
+                                ),
+                        )
+                    })
                     .child(
                         IconButton::new(("new-terminal", index), IconName::Plus)
                             .icon_size(IconSize::Small)

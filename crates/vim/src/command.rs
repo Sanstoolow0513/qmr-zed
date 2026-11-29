@@ -1,5 +1,5 @@
 use anyhow::{Result, anyhow};
-use collections::{HashMap, HashSet};
+use collections::HashSet;
 use command_palette_hooks::{CommandInterceptItem, CommandInterceptResult};
 use editor::{
     Bias, Editor, EditorSettings, SelectionEffects, ToPoint,
@@ -29,7 +29,6 @@ use std::{
     sync::OnceLock,
     time::Instant,
 };
-use task::{HideStrategy, RevealStrategy, SaveStrategy, Shell, SpawnInTerminal, TaskId};
 use ui::ActiveTheme;
 use util::{
     ResultExt,
@@ -38,7 +37,7 @@ use util::{
 };
 use workspace::{Item, SaveIntent, Workspace, notifications::NotifyResultExt};
 use workspace::{SplitDirection, notifications::DetachAndPromptErr};
-use zed_actions::{OpenDocs, RevealTarget};
+use zed_actions::OpenDocs;
 
 use crate::{
     ToggleMarksView, ToggleRegistersView, Vim, VimSettings,
@@ -1770,8 +1769,8 @@ fn generate_commands(_: &App) -> Vec<VimCommand> {
         VimCommand::str(("L", "explore"), "project_panel::ToggleFocus"),
         VimCommand::str(("S", "explore"), "project_panel::ToggleFocus"),
         VimCommand::str(("Ve", "xplore"), "project_panel::ToggleFocus"),
-        VimCommand::str(("te", "rm"), "terminal_panel::Toggle"),
-        VimCommand::str(("T", "erm"), "terminal_panel::Toggle"),
+        VimCommand::str(("te", "rm"), "workspace_terminal::Toggle"),
+        VimCommand::str(("T", "erm"), "workspace_terminal::Toggle"),
         VimCommand::str(("C", "ollab"), "collab_panel::ToggleFocus"),
         VimCommand::str(("G", "it"), "git_panel::ToggleFocus"),
         VimCommand::str(("D", "ebug"), "debug_panel::ToggleFocus"),
@@ -2460,46 +2459,9 @@ impl ShellExec {
 
         if self.range.is_none() && !self.is_read {
             workspace.update(cx, |workspace, cx| {
-                let project = workspace.project().read(cx);
-                let cwd = project.first_project_directory(cx);
-                let shell = Shell::System;
-
-                let spawn_in_terminal = SpawnInTerminal {
-                    id: TaskId("vim".to_string()),
-                    full_label: command.clone(),
-                    label: command.clone(),
-                    command: Some(command.clone()),
-                    args: Vec::new(),
-                    command_label: command.clone(),
-                    cwd,
-                    env: HashMap::default(),
-                    use_new_terminal: true,
-                    allow_concurrent_runs: true,
-                    reveal: RevealStrategy::NoFocus,
-                    reveal_target: RevealTarget::Dock,
-                    hide: HideStrategy::Never,
-                    shell,
-                    show_summary: false,
-                    show_command: false,
-                    show_rerun: false,
-                    save: SaveStrategy::default(),
-                };
-
-                let task_status = workspace.spawn_in_terminal(spawn_in_terminal, window, cx);
-                cx.background_spawn(async move {
-                    match task_status.await {
-                        Some(Ok(status)) => {
-                            if status.success() {
-                                log::debug!("Vim shell exec succeeded");
-                            } else {
-                                log::debug!("Vim shell exec failed, code: {:?}", status.code());
-                            }
-                        }
-                        Some(Err(e)) => log::error!("Vim shell exec failed: {e}"),
-                        None => log::debug!("Vim shell exec got cancelled"),
-                    }
-                })
-                .detach();
+                terminal_view::workspace_terminal_panel::WorkspaceTerminalPanel::run_shell_command(
+                    workspace, command, window, cx,
+                );
             });
             return;
         };

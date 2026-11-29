@@ -350,11 +350,6 @@ For example, `ctrl-n` creates a new tab in Zed on Linux. If you want to send `ct
 }
 ```
 
-### Task Key bindings
-
-You can also bind keys to launch Zed Tasks defined in your `tasks.json`.
-See the [tasks documentation](tasks.md#custom-keybindings-for-tasks) for more.
-
 ### Subword Navigation
 
 Zed exposes word and subword motions as separate actions. Word motions stop at whitespace and punctuation boundaries, while subword motions also stop inside identifiers such as `camelCase`, `PascalCase`, and `snake_case`.

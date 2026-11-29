@@ -196,7 +196,6 @@ impl VsCodeSettings {
                 }),
 
             credentials_url: None,
-            debugger: None,
             diagnostics: None,
             editor: self.editor_settings_content(),
             extension: ExtensionSettingsContent::default(),
@@ -352,8 +351,6 @@ impl VsCodeSettings {
                 _ => None,
             }),
             min_line_number_digits: None,
-            runnables: None,
-            breakpoints: None,
             bookmarks: None,
             folds: self.read_enum("editor.showFoldingControls", |s| match s {
                 "always" | "mouseover" => Some(true),
@@ -516,7 +513,6 @@ impl VsCodeSettings {
 
     fn git_panel_settings_content(&self) -> Option<GitPanelSettingsContent> {
         skip_default(GitPanelSettingsContent {
-            button: self.read_bool("git.enabled"),
             fallback_branch_name: self.read_string("git.defaultBranchName"),
             ..Default::default()
         })
@@ -532,7 +528,6 @@ impl VsCodeSettings {
             worktree: self.worktree_settings_content(),
             lsp: Default::default(),
             terminal: None,
-            dap: Default::default(),
             load_direnv: None,
             git_hosting_providers: None,
             disable_ai: None,
@@ -563,7 +558,6 @@ impl VsCodeSettings {
                 }),
                 ..Default::default()
             }),
-            debuggers: None,
 
             enable_language_server: None,
             ensure_final_newline_on_save: self.read_bool("files.insertFinalNewline"),
@@ -637,7 +631,6 @@ impl VsCodeSettings {
             tab_size: self
                 .read_u32("editor.tabSize")
                 .and_then(|n| NonZeroU32::new(n)),
-            tasks: None,
             use_auto_surround: self.read_enum("editor.autoSurround", |s| match s {
                 "languageDefined" | "quotes" | "brackets" => Some(true),
                 "never" => Some(false),
@@ -788,7 +781,6 @@ impl VsCodeSettings {
             auto_fold_dirs: self.read_bool("explorer.compactFolders"),
             auto_reveal_entries: self.read_bool("explorer.autoReveal"),
             bold_folder_labels: None,
-            button: None,
             title_tooltip_delay: None,
             default_width: None,
             dock: None,
@@ -870,7 +862,6 @@ impl VsCodeSettings {
                         TerminalBlink::Off
                     }
                 }),
-            button: None,
             copy_on_select: self.read_bool("terminal.integrated.copyOnSelection"),
             cursor_shape: self.read_enum("terminal.integrated.cursorStyle", |s| match s {
                 "block" => Some(CursorShapeContent::Block),
@@ -878,10 +869,6 @@ impl VsCodeSettings {
                 "underline" => Some(CursorShapeContent::Underline),
                 _ => None,
             }),
-            default_height: None,
-            default_width: None,
-            dock: None,
-            starts_open: None,
             font_fallbacks,
             font_family,
             font_features: None,
@@ -916,8 +903,6 @@ impl VsCodeSettings {
             scrollbar: None,
             scroll_multiplier: None,
             toolbar: None,
-            show_count_badge: None,
-            flexible: None,
         })
     }
 

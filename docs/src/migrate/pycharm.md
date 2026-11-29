@@ -266,54 +266,9 @@ PyCharm organizes auxiliary views into numbered tool windows (Project = 1, Pytho
 
 Zed has three dock positions: left, bottom, and right. Panels can be moved between docks by dragging or through settings.
 
-### Debugging
+## Running tests
 
-Both PyCharm and Zed offer integrated debugging, but the experience differs:
-
-- Zed uses `debugpy` (the same debug adapter that VS Code uses)
-- Set breakpoints with `Ctrl+F8`
-- Start debugging with `Alt+Shift+F9` or press `F4` and select a debug target
-- Step through code with `F7` (step into), `F8` (step over), `Shift+F8` (step out)
-- Continue execution with `F9`
-
-Zed can automatically detect debuggable entry points. Press `F4` to see available options, including:
-
-- Python scripts
-- Modules
-- pytest tests
-
-For more control, create a `.zed/debug.json` file:
-
-```json
-[
-  {
-    "label": "Debug Current File",
-    "adapter": "Debugpy",
-    "program": "$ZED_FILE",
-    "request": "launch"
-  },
-  {
-    "label": "Debug Flask App",
-    "adapter": "Debugpy",
-    "request": "launch",
-    "module": "flask",
-    "args": ["run", "--debug"],
-    "env": {
-      "FLASK_APP": "app.py"
-    }
-  }
-]
-```
-
-### Running Tests
-
-PyCharm has a dedicated test runner with a visual interface showing pass/fail status for each test. Zed provides test running through:
-
-- **Gutter icons** — Click the play button next to test functions or classes
-- **Tasks** — Define pytest or unittest commands in `tasks.json`
-- **Terminal** — Run `pytest` directly
-
-The test output appears in the terminal panel. For pytest, use `--tb=short` for concise tracebacks or `-v` for verbose output.
+Run the project’s test command in a [workspace terminal](../workspace-terminals.md).
 
 ### Extensions vs. Plugins
 
@@ -427,7 +382,6 @@ Now that you're set up, here are some resources to help you get the most out of 
 
 - [All Settings](../reference/all-settings.md) — Customize settings, themes, and editor behavior
 - [Key Bindings](../key-bindings.md) — Learn how to customize and extend your keymap
-- [Tasks](../tasks.md) — Set up build and run commands for your projects
 - [AI Features](../ai/overview.md) — Explore Zed's AI capabilities beyond code completion
 - [Collaboration](../collaboration/overview.md) — Share your projects and code together in real time
 - [Python in Zed](../languages/python.md) — Python-specific setup and configuration

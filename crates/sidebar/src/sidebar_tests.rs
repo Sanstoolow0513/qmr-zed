@@ -9,7 +9,6 @@ async fn saved_terminals_remain_visible_after_project_path_changes(cx: &mut Test
         cx.set_global(settings);
         theme_settings::init(theme::LoadThemes::JustBase, cx);
         editor::init(cx);
-        terminal_view::init(cx);
         terminal_view::workspace_terminal_panel::init(cx);
     });
     let fs = fs::FakeFs::new(cx.executor());
@@ -33,6 +32,14 @@ async fn saved_terminals_remain_visible_after_project_path_changes(cx: &mut Test
         workspace.open_sidebar(cx);
     });
     cx.run_until_parked();
+    sidebar.read_with(cx, |sidebar, _| {
+        assert!(
+            sidebar
+                .entries
+                .iter()
+                .any(|entry| matches!(entry, Entry::Project { branch: None, .. }))
+        );
+    });
     let terminal_ids: HashSet<_> = cx.update(|_, cx| {
         let paths = project.read(cx).worktree_paths(cx);
         TerminalMetadataStore::global(cx).update(cx, |store, cx| {
@@ -45,6 +52,8 @@ async fn saved_terminals_remain_visible_after_project_path_changes(cx: &mut Test
                 let terminal_id = TerminalId::from_key_string(terminal_id).unwrap();
                 store.save(
                     TerminalMetadata {
+                        force_local: false,
+                        workspace_id: None,
                         terminal_id,
                         title: title.into(),
                         custom_title: None,
@@ -107,7 +116,6 @@ async fn terminal_entries_filter_collapse_and_close(cx: &mut TestAppContext) {
         cx.set_global(settings);
         theme_settings::init(theme::LoadThemes::JustBase, cx);
         editor::init(cx);
-        terminal_view::init(cx);
         terminal_view::workspace_terminal_panel::init(cx);
     });
     let fs = fs::FakeFs::new(cx.executor());
@@ -128,6 +136,8 @@ async fn terminal_entries_filter_collapse_and_close(cx: &mut TestAppContext) {
     let terminal_id = TerminalId::from_key_string("8e8ab7c0-09df-47db-bbc9-666d38165931").unwrap();
     cx.update(|_, cx| {
         let metadata = TerminalMetadata {
+            force_local: false,
+            workspace_id: None,
             terminal_id,
             title: "Shell".into(),
             custom_title: Some("Build".into()),
@@ -233,5 +243,55 @@ async fn terminal_entries_filter_collapse_and_close(cx: &mut TestAppContext) {
     ] {
         let button = cx.debug_bounds(selector).expect("header action is visible");
         assert!(header.contains(&button.center()));
+    }
+}
+
+#[gpui::test]
+async fn project_row_tracks_external_branch_changes(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let settings = SettingsStore::test(cx);
+        cx.set_global(settings);
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+        editor::init(cx);
+        terminal_view::workspace_terminal_panel::init(cx);
+    });
+    let fs = fs::FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/project"),
+        serde_json::json!({".git": {}, "main.rs": ""}),
+    )
+    .await;
+    let dot_git = std::path::Path::new(path!("/project/.git"));
+    fs.set_branch_name(dot_git, Some("main"));
+    let project = project::Project::test(fs.clone(), [path!("/project").as_ref()], cx).await;
+    let scan = project.read_with(cx, |project, cx| {
+        project
+            .visible_worktrees(cx)
+            .next()
+            .unwrap()
+            .read(cx)
+            .as_local()
+            .unwrap()
+            .scan_complete()
+    });
+    scan.await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let sidebar =
+        cx.new_window_entity(|window, cx| Sidebar::new(multi_workspace.clone(), window, cx));
+    multi_workspace.update(cx, |ws, cx| {
+        ws.register_sidebar(sidebar.clone(), cx);
+        ws.open_sidebar(cx);
+    });
+    for name in ["main", "from-terminal"] {
+        if name != "main" {
+            fs.set_branch_name(dot_git, Some(name));
+        }
+        cx.condition(&sidebar, |sidebar, _| {
+            sidebar.entries.iter().any(|entry| matches!(
+            entry, Entry::Project { branch: Some((_, _, label)), .. } if label.as_ref() == name
+        ))
+        })
+        .await;
     }
 }

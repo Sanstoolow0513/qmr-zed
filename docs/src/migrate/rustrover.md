@@ -176,7 +176,7 @@ Where you might notice differences:
 
 Both editors store per-project configuration in a hidden folder. RustRover uses `.idea` (with XML files), Zed uses `.zed` (with JSON files).
 
-**Run configurations don't transfer.** RustRover stores run/debug configurations in `.idea`. These have no automatic migration path. You'll recreate them as Zed [tasks](../tasks.md) in `.zed/tasks.json` and debug configurations in `.zed/debug.json`.
+Run builds and tests from the workspace terminal using the project’s normal commands.
 
 **No Cargo tool window.** RustRover provides a visual tree of your workspace members, targets, features, and dependencies. Zed doesn't have this. You work with `Cargo.toml` and the Cargo CLI directly.
 
@@ -250,66 +250,9 @@ Zed has three dock positions: left, bottom, and right. Panels can be moved betwe
 
 Note that there's no dedicated Cargo tool window in Zed. Use the terminal or define tasks for your common Cargo commands.
 
-### Debugging
+## Running tests
 
-Both RustRover and Zed offer integrated debugging for Rust, but using different backends:
-
-- RustRover uses its own debugger integration
-- Zed uses **CodeLLDB** (the same debug adapter popular in VS Code)
-
-To debug Rust code in Zed:
-
-- Set breakpoints with `Ctrl+F8`
-- Start debugging with `Alt+Shift+F9` or press `F4` and select a debug target
-- Step through code with `F7` (step into), `F8` (step over), `Shift+F8` (step out)
-- Continue execution with `F9`
-
-Zed can automatically detect debuggable targets in your Cargo project. Press `F4` to see available options.
-
-For more control, create a `.zed/debug.json` file:
-
-```json
-[
-  {
-    "label": "Debug Binary",
-    "adapter": "CodeLLDB",
-    "request": "launch",
-    "program": "${workspaceFolder}/target/debug/my_project"
-  },
-  {
-    "label": "Debug Tests",
-    "adapter": "CodeLLDB",
-    "request": "launch",
-    "cargo": {
-      "args": ["test", "--no-run"],
-      "filter": {
-        "kind": "test"
-      }
-    }
-  },
-  {
-    "label": "Debug with Arguments",
-    "adapter": "CodeLLDB",
-    "request": "launch",
-    "program": "${workspaceFolder}/target/debug/my_project",
-    "args": ["--config", "dev.toml"]
-  }
-]
-```
-
-### Running Tests
-
-RustRover has a dedicated test runner with a visual interface showing pass/fail status for each test. Zed provides test running through:
-
-- **Gutter icons** — Click the play button next to `#[test]` functions or test modules
-- **Tasks** — Define `cargo test` commands in `tasks.json`
-- **Terminal** — Run `cargo test` directly
-
-The test output appears in the terminal panel. For more detailed output, use:
-
-- `cargo test -- --nocapture` to see println! output
-- `cargo test -- --test-threads=1` for sequential test execution
-- `cargo test specific_test_name` to run a single test
+Run the project’s test command in a [workspace terminal](../workspace-terminals.md).
 
 ### Extensions vs. Plugins
 
@@ -468,7 +411,6 @@ Now that you're set up, here are some resources to help you get the most out of 
 
 - [All Settings](../reference/all-settings.md) — Customize settings, themes, and editor behavior
 - [Key Bindings](../key-bindings.md) — Learn how to customize and extend your keymap
-- [Tasks](../tasks.md) — Set up build and run commands for your projects
 - [AI Features](../ai/overview.md) — Explore Zed's AI capabilities beyond code completion
 - [Collaboration](../collaboration/overview.md) — Share your projects and code together in real time
 - [Rust in Zed](../languages/rust.md) — Rust-specific setup and configuration
