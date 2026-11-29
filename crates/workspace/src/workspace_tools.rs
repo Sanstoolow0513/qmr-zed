@@ -1,7 +1,5 @@
-use crate::{Dock, Workspace, dock::PanelTool};
-use gpui::{
-    Action, Anchor, AnyView, App, Context, Entity, Render, Subscription, WeakEntity, Window,
-};
+use crate::{Dock, dock::PanelTool};
+use gpui::{Action, Anchor, AnyView, App, Context, Entity, Render, Subscription, Window};
 use settings::SettingsStore;
 use std::sync::Arc;
 use ui::{ContextMenu, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*};
@@ -19,7 +17,6 @@ struct ProjectStatus {
 }
 
 pub struct WorkspaceTools {
-    workspace: WeakEntity<Workspace>,
     docks: [Entity<Dock>; 3],
     project_actions: Vec<ProjectAction>,
     status_items: Vec<ProjectStatus>,
@@ -28,18 +25,13 @@ pub struct WorkspaceTools {
 }
 
 impl WorkspaceTools {
-    pub fn new(
-        workspace: WeakEntity<Workspace>,
-        docks: [Entity<Dock>; 3],
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(docks: [Entity<Dock>; 3], cx: &mut Context<Self>) -> Self {
         let mut subscriptions: Vec<_> = docks
             .iter()
             .map(|dock| cx.observe(dock, |_, _, cx| cx.notify()))
             .collect();
         subscriptions.push(cx.observe_global::<SettingsStore>(|_, cx| cx.notify()));
         Self {
-            workspace,
             docks,
             project_actions: Vec::new(),
             status_items: Vec::new(),
@@ -135,10 +127,6 @@ impl WorkspaceTools {
 
 impl Render for WorkspaceTools {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let compact = self
-            .workspace
-            .upgrade()
-            .is_none_or(|workspace| workspace.read(cx).tools_visible_in_titlebar(cx));
         let tools = self.panel_tools(window, cx);
         let keys = primary_keys(&tools.iter().map(|tool| tool.key).collect::<Vec<_>>());
         let children = keys
@@ -147,12 +135,11 @@ impl Render for WorkspaceTools {
             .map(|tool| tool.render(true, window, cx))
             .collect::<Vec<_>>();
         let weak = cx.weak_entity();
-        let menu_keys = keys.clone();
         let menu = PopoverMenu::new("workspace-tools-menu")
             .with_handle(self.menu.clone())
             .anchor(Anchor::TopRight)
             .menu(move |window, cx| {
-                weak.update(cx, |this, cx| this.build_menu(&menu_keys, window, cx))
+                weak.update(cx, |this, cx| this.build_menu(&keys, window, cx))
                     .log_err()
             })
             .trigger_with_tooltip(
@@ -166,19 +153,13 @@ impl Render for WorkspaceTools {
             );
         h_flex()
             .id("workspace-tools")
+            .debug_selector(|| "workspace-tools".into())
             .role(gpui::Role::Toolbar)
             .aria_label(i18n::text("Tools", cx))
             .tab_group()
             .relative()
             .gap_1()
             .flex_none()
-            .when(!compact, |this| {
-                this.w_full()
-                    .h_8()
-                    .px_1()
-                    .border_b_1()
-                    .border_color(cx.theme().colors().border)
-            })
             .children(children)
             .child(menu)
     }

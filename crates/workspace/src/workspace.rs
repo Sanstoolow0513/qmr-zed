@@ -1895,10 +1895,8 @@ impl Workspace {
         let left_dock = Dock::new(DockPosition::Left, modal_layer.clone(), window, cx);
         let bottom_dock = Dock::new(DockPosition::Bottom, modal_layer.clone(), window, cx);
         let right_dock = Dock::new(DockPosition::Right, modal_layer.clone(), window, cx);
-        let tools_workspace = cx.weak_entity();
         let tools = cx.new(|cx| {
             WorkspaceTools::new(
-                tools_workspace,
                 [left_dock.clone(), bottom_dock.clone(), right_dock.clone()],
                 cx,
             )
@@ -2782,12 +2780,6 @@ impl Workspace {
 
     pub fn tools(&self) -> &Entity<WorkspaceTools> {
         &self.tools
-    }
-
-    pub fn tools_visible_in_titlebar(&self, cx: &App) -> bool {
-        !self.right_dock.read(cx).is_open()
-            || self.zoomed_position == Some(DockPosition::Right)
-            || self.expanded_dock_position(cx) == Some(DockPosition::Right)
     }
 
     pub fn add_transient_status(&mut self, view: AnyView, cx: &mut Context<Self>) {
@@ -8732,9 +8724,6 @@ impl Workspace {
             .flex_col()
             .overflow_hidden()
             .flex_none()
-            .when(position == DockPosition::Right && dock_is_open, |this| {
-                this.child(self.tools.clone())
-            })
             .child(div().flex_1().min_h_0().w_full().child(dock.clone()))
             .children(leader_border);
 

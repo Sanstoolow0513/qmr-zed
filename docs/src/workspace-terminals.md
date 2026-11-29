@@ -14,11 +14,11 @@ the editor beside it. The hide button in the terminal header keeps its process
 running; selecting the terminal in the sidebar shows it again. The close button
 ends the session.
 
-The **Workspace Terminals** button opens or hides the panel. The file tree, Git
-panel and terminal buttons stay visible when the right dock is closed. Open
-Outline, Project Search and Project Diagnostics from **More**. Click a terminal
-title to rename it. Use {#action workspace_terminal::ToggleSearch} to search
-its output.
+The file tree, Git panel and **Workspace Terminals** buttons sit on the right
+side of the window title bar. Click a button to open its panel, then click it
+again to hide it. Open Outline, Project Search and Project Diagnostics from
+**More** in the same row. Click a terminal title to rename it. Use
+{#action workspace_terminal::ToggleSearch} to search its output.
 
 {#action workspace_sidebar::ToggleTerminalSwitcher} switches between terminal
 sessions. Closing a terminal does not delete its Git worktree or project files.

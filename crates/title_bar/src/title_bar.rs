@@ -250,12 +250,11 @@ impl Render for TitleBar {
                 .pr_1()
                 .gap_1()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .children(self.workspace.upgrade().and_then(|workspace| {
-                    let workspace = workspace.read(cx);
-                    workspace
-                        .tools_visible_in_titlebar(cx)
-                        .then(|| workspace.tools().clone())
-                }))
+                .children(
+                    self.workspace
+                        .upgrade()
+                        .map(|workspace| workspace.read(cx).tools().clone()),
+                )
                 .child(self.update_version.clone())
                 .when(TitleBarSettings::get_global(cx).show_user_menu, |this| {
                     this.child(self.render_user_menu_button(cx))

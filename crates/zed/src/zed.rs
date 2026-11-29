@@ -2632,6 +2632,87 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn workspace_tools_stay_in_the_title_bar(cx: &mut TestAppContext) {
+        fn file_tree_button(cx: &mut VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
+            let toolbars = cx.all_debug_bounds("workspace-tools");
+            assert_eq!(toolbars.len(), 1, "expected one workspace toolbar");
+            let button = cx.debug_bounds("ICON-FileTree").expect("file tree button");
+            assert!(toolbars[0].contains(&button.center()));
+            let title_bar_height =
+                cx.update(|window, _| ui::utils::platform_title_bar_height(window));
+            assert!(
+                button.center().y < title_bar_height,
+                "button should be in the title bar"
+            );
+            button
+        }
+
+        fn file_tree_is_open(workspace: &Entity<Workspace>, cx: &VisualTestContext) -> bool {
+            workspace.read_with(cx, |workspace, cx| {
+                workspace
+                    .right_dock()
+                    .read(cx)
+                    .visible_panel()
+                    .is_some_and(|panel| panel.panel_key() == "ProjectPanel")
+            })
+        }
+
+        let state = init_test(cx);
+        cx.update(title_bar::init);
+        state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/projects"),
+                json!({"first": {"src": {"bin": {"main.rs": ""}}}, "second": {"b.txt": ""}}),
+            )
+            .await;
+        let first = Project::test(state.fs.clone(), [path!("/projects/first").as_ref()], cx).await;
+        let second =
+            Project::test(state.fs.clone(), [path!("/projects/second").as_ref()], cx).await;
+        let (window, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(first, window, cx));
+        let first = window.update(cx, |mw, cx| {
+            mw.retain_active_workspace(cx);
+            mw.workspace().clone()
+        });
+        cx.run_until_parked();
+        first.update_in(cx, |ws, window, cx| {
+            ws.close_panel::<ProjectPanel>(window, cx)
+        });
+        cx.run_until_parked();
+        let button = file_tree_button(cx);
+
+        for open in [true, false, true] {
+            cx.simulate_click(button.center(), Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(file_tree_is_open(&first, cx), open);
+            assert_eq!(file_tree_button(cx), button);
+            if open {
+                let first_row = cx.debug_bounds("project_panel_path_component_src").unwrap();
+                assert!(first_row.top() >= button.bottom());
+                assert!(first_row.top() < button.bottom() + first_row.size.height);
+            }
+        }
+
+        let second = window.update_in(cx, |mw, window, cx| {
+            mw.test_add_workspace(second, window, cx)
+        });
+        cx.run_until_parked();
+        second.update_in(cx, |ws, window, cx| {
+            ws.close_panel::<ProjectPanel>(window, cx)
+        });
+        cx.run_until_parked();
+        assert!(!file_tree_is_open(&second, cx));
+        assert_eq!(file_tree_button(cx), button);
+        cx.simulate_click(button.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!(file_tree_is_open(&second, cx));
+        assert!(file_tree_is_open(&first, cx));
+        assert_eq!(file_tree_button(cx), button);
+    }
+
+    #[gpui::test]
     async fn test_partial_file_index_status_bar_message(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
         set_file_scan_depth(cx, 1);

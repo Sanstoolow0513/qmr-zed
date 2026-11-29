@@ -8,7 +8,7 @@ The project row shows its active Git branch. Run builds and tests in a workspace
 terminal, or execute notebook cells with Jupyter. The editor includes language
 servers, Git, collaboration and remote development.
 
-项目行显示当前 Git 分支。右侧工具栏固定文件树、Git 面板和工作区终端，
+项目行显示当前 Git 分支。窗口顶栏右侧固定显示文件树、Git 面板和工作区终端按钮，
 大纲、搜索和项目诊断位于“更多”。构建和测试可在所属项目的终端中运行。
 
 QMR Zed defaults to Simplified Chinese. Switch between **简体中文** and **English**

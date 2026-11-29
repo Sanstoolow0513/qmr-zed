@@ -1021,6 +1021,18 @@ impl VisualTestContext {
         self.update(|window, _| window.rendered_frame.debug_bounds.get(selector).copied())
     }
 
+    /// Returns every rendered element's bounds for a debug selector, in draw order.
+    pub fn all_debug_bounds(&mut self, selector: &str) -> Vec<Bounds<Pixels>> {
+        self.update(|window, _| {
+            window
+                .rendered_frame
+                .debug_bounds_records
+                .iter()
+                .filter_map(|(name, bounds)| (name == selector).then_some(*bounds))
+                .collect()
+        })
+    }
+
     /// Draw an element to the window. Useful for simulating events or actions
     pub fn draw<E>(
         &mut self,
