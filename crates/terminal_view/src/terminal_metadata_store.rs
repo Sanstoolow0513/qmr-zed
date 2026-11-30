@@ -269,7 +269,7 @@ impl TerminalMetadataStore {
                 .write(move |conn| {
                     conn.with_savepoint("import_legacy_terminals", || {
                         let pending = conn.select_bound::<i64, (Option<String>, Option<String>)>(
-                            "SELECT working_directory, custom_title FROM pending_sidebar_terminals
+                            "SELECT NULLIF(working_directory, ''), custom_title FROM pending_sidebar_terminals
                          WHERE workspace_id = ? ORDER BY item_id",
                         )?(workspace_id.into())?;
                         let mut imported = Vec::with_capacity(pending.len());
@@ -442,7 +442,10 @@ impl TerminalMetadataStore {
         cx.notify();
     }
 
-    fn save_internal(&mut self, metadata: TerminalMetadata) {
+    fn save_internal(&mut self, mut metadata: TerminalMetadata) {
+        metadata.working_directory = metadata
+            .working_directory
+            .filter(|cwd| !cwd.as_os_str().is_empty());
         if let Some(existing) = self.terminals.get(&metadata.terminal_id) {
             if existing.folder_paths() != metadata.folder_paths()
                 && let Some(ids) = self.terminals_by_paths.get_mut(existing.folder_paths())
@@ -636,6 +639,19 @@ impl Domain for TerminalThreadMetadataDb {
             WHERE j.type = 'integer' AND typeof(j.key) = 'integer'
                 AND (j.path = '$.items' OR j.path LIKE '%.Pane.children');
     "#,
+        r#"
+        CREATE TABLE pending_sidebar_terminals_with_owner(
+            workspace_id INTEGER NOT NULL REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
+            item_id INTEGER NOT NULL, working_directory TEXT, custom_title TEXT,
+            PRIMARY KEY(workspace_id, item_id)
+        ) STRICT;
+        INSERT INTO pending_sidebar_terminals_with_owner
+            SELECT p.workspace_id, p.item_id, NULLIF(p.working_directory, ''), p.custom_title
+            FROM pending_sidebar_terminals p JOIN workspaces w USING(workspace_id);
+        DROP TABLE pending_sidebar_terminals;
+        ALTER TABLE pending_sidebar_terminals_with_owner RENAME TO pending_sidebar_terminals;
+        UPDATE sidebar_terminal_threads SET working_directory = NULL WHERE working_directory = '';
+    "#,
     ];
 }
 
@@ -791,7 +807,9 @@ impl Column for TerminalMetadata {
                 created_at: DateTime::parse_from_rfc3339(&created_at)?.with_timezone(&Utc),
                 worktree_paths,
                 remote_connection,
-                working_directory: working_directory.map(PathBuf::from),
+                working_directory: working_directory
+                    .filter(|cwd| !cwd.is_empty())
+                    .map(PathBuf::from),
             },
             next,
         ))
@@ -846,8 +864,8 @@ mod tests {
             conn.exec("INSERT INTO panes(pane_id, workspace_id, active) VALUES(1,1,1)")?()?;
             conn.exec("INSERT INTO items(item_id,workspace_id,pane_id,kind,position,active) VALUES
                 (10,1,1,'Terminal',0,1),(11,1,1,'Editor',1,0),
-                (13,1,1,'Terminal',2,0),(14,1,1,'Terminal',3,0)")?()?;
-            conn.exec("INSERT INTO terminals(workspace_id,item_id,working_directory_path,custom_title) VALUES(1,10,'/project/sub','named shell'),(1,11,'/stale',NULL),(1,12,'/other',NULL),(2,10,'/remote','named shell')")?()?;
+                (13,1,1,'Terminal',2,0),(14,1,1,'Terminal',3,0),(15,1,1,'Terminal',4,0)")?()?;
+            conn.exec("INSERT INTO terminals(workspace_id,item_id,working_directory_path,custom_title) VALUES(1,10,'/project/sub dir','named shell'),(1,11,'/stale',NULL),(1,12,'/other',NULL),(2,10,'/remote','named shell'),(1,15,'','no directory')")?()?;
             let mut layout = conn.exec_bound::<(&str,&str)>("INSERT INTO kv_store(key,value) VALUES(?,?)")?;
             layout((r#""TerminalPanel"-"1""#, r#"{"items":{"Group":{"children":[{"Pane":{"children":[10,12,14],"active_item":12,"pinned_count":1}}],"flexes":[9]}}}"#))?;
             layout((r#""TerminalPanel"-"2""#, r#"{"items":[10,21],"active_item_id":10}"#))?;
@@ -867,7 +885,7 @@ mod tests {
             let pending = conn.select::<(i64, i64)>(
                 "SELECT workspace_id, item_id FROM pending_sidebar_terminals ORDER BY 1, 2",
             )?()?;
-            assert_eq!(pending, vec![(1, 10), (1, 12), (1, 13), (2, 10), (2, 21)]);
+            assert_eq!(pending, vec![(1, 10), (1, 12), (1, 13), (1, 15), (2, 10), (2, 21)]);
             anyhow::Ok(())
         }).await.unwrap();
 
@@ -887,7 +905,12 @@ mod tests {
         };
         import(cx).await.unwrap();
         let rows = db.list().unwrap();
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 4);
+        assert!(
+            rows.iter()
+                .any(|row| row.custom_title.as_deref() == Some("no directory")
+                    && row.working_directory.is_none())
+        );
         assert!(
             rows.iter()
                 .any(|row| row.custom_title.is_none() && row.working_directory.is_none())
@@ -898,14 +921,14 @@ mod tests {
             .unwrap();
         assert_eq!(
             named.working_directory.as_deref(),
-            Some(Path::new("/project/sub"))
+            Some(Path::new("/project/sub dir"))
         );
         assert_eq!(named.worktree_paths, paths);
         let id = named.terminal_id;
         store.update(cx, |store, cx| store.delete(id, cx));
         cx.run_until_parked();
         import(cx).await.unwrap();
-        assert_eq!(db.list().unwrap().len(), 2);
+        assert_eq!(db.list().unwrap().len(), 3);
         assert!(store.read_with(cx, |store, _| store.entry(id).is_none()));
         assert_eq!(
             db.select::<i64>("SELECT DISTINCT workspace_id FROM pending_sidebar_terminals")
@@ -913,6 +936,41 @@ mod tests {
             .unwrap(),
             vec![2]
         );
+    }
+
+    #[gpui::test]
+    async fn pending_imports_expire_with_their_workspace() {
+        use db::sqlez::domain::Migrator as _;
+        type LegacyTables = (
+            workspace::WorkspaceDb,
+            crate::persistence::TerminalDb,
+            db::kvp::KeyValueStore,
+        );
+        let db = db::open_test_db::<LegacyTables>(&uuid::Uuid::new_v4().to_string()).await;
+        db.write(|conn| {
+            conn.migrate(
+                TerminalThreadMetadataDb::NAME,
+                &TerminalThreadMetadataDb::MIGRATIONS[..3],
+                &mut TerminalThreadMetadataDb::should_allow_migration_change,
+            )?;
+            conn.exec("INSERT INTO workspaces(workspace_id) VALUES(1),(2)")?()?;
+            conn.exec("INSERT INTO pending_sidebar_terminals VALUES
+                (1,10,'/keep','keep'),(2,10,'/old','old'),(3,10,'/orphan','orphan')")?()?;
+            conn.exec("INSERT INTO sidebar_terminal_threads(terminal_id,title,created_at,working_directory)
+                VALUES('already-imported','saved','2026-01-01T00:00:00Z','')")?()?;
+
+            TerminalThreadMetadataDb::migrate(conn)?;
+            conn.exec("DELETE FROM workspaces WHERE workspace_id = 2")?()?;
+            let reused = conn.select::<i64>("INSERT INTO workspaces DEFAULT VALUES RETURNING workspace_id")?()?;
+            assert_eq!(reused, vec![2]);
+            let pending = conn.select::<(i64, String)>(
+                "SELECT workspace_id, custom_title FROM pending_sidebar_terminals",
+            )?()?;
+            assert_eq!(pending, vec![(1, "keep".to_owned())]);
+            let directories = conn.select::<Option<String>>("SELECT working_directory FROM sidebar_terminal_threads")?()?;
+            assert_eq!(directories, vec![None]);
+            anyhow::Ok(())
+        }).await.unwrap();
     }
 
     #[test]

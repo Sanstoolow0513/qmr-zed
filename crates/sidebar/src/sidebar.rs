@@ -49,17 +49,22 @@ enum Entry {
         expanded: bool,
         branch: Option<(Entity<Workspace>, Entity<Repository>, SharedString)>,
     },
-    Terminal {
-        key: ProjectGroupKey,
-        metadata: TerminalMetadata,
-        workspace: Option<Entity<Workspace>>,
-        notified: bool,
-    },
+    Terminal(SidebarTerminal),
 }
+
+#[derive(Clone, PartialEq)]
+struct SidebarTerminal {
+    key: ProjectGroupKey,
+    metadata: TerminalMetadata,
+    workspace: Option<Entity<Workspace>>,
+    notified: bool,
+}
+
 impl Entry {
     fn key(&self) -> &ProjectGroupKey {
         match self {
-            Self::Project { key, .. } | Self::Terminal { key, .. } => key,
+            Self::Project { key, .. } => key,
+            Self::Terminal(terminal) => &terminal.key,
         }
     }
 }
@@ -79,6 +84,8 @@ pub struct Sidebar {
     width_set_by_user: bool,
     selection: Option<usize>,
     entries: Vec<Entry>,
+    terminals: Vec<SidebarTerminal>,
+    collapsed_transient_groups: HashSet<ProjectGroupKey>,
     list_state: ListState,
     row_font: Option<(gpui::Font, Pixels)>,
     recent_projects_popover_handle: PopoverMenuHandle<SidebarRecentProjects>,
@@ -161,6 +168,8 @@ impl Sidebar {
             width_set_by_user: false,
             selection: None,
             entries: Vec::new(),
+            terminals: Vec::new(),
+            collapsed_transient_groups: HashSet::new(),
             list_state,
             row_font: None,
             recent_projects_popover_handle: PopoverMenuHandle::default(),
@@ -198,79 +207,33 @@ impl Sidebar {
         }
         let query = self.filter_editor.read(cx).text(cx).to_lowercase();
         let store = TerminalMetadataStore::global(cx);
-        let current_key = current.read(cx).project_group_key(cx);
-        if current_key.path_list().is_empty() {
-            groups.push(workspace::ProjectGroup {
-                key: current_key,
-                workspaces: vec![current.clone()],
-                expanded: true,
-            });
+        for workspace in multi_workspace.read(cx).workspaces() {
+            let key = workspace.read(cx).project_group_key(cx);
+            if let Some(group) = groups.iter_mut().find(|group| group.key.matches(&key)) {
+                if !group.workspaces.contains(workspace) {
+                    group.workspaces.push(workspace.clone());
+                }
+            } else {
+                groups.push(workspace::ProjectGroup {
+                    expanded: !self.collapsed_transient_groups.contains(&key),
+                    key,
+                    workspaces: vec![workspace.clone()],
+                });
+            }
         }
         let mut entries = Vec::new();
+        let mut all_terminals = Vec::new();
         let mut seen = HashSet::new();
         let mut observed = HashSet::new();
         for group in groups {
             let title = group.key.display_name(&HashMap::new());
-            let host = group.key.host();
-            let mut terminals: Vec<_> = store
-                .read(cx)
-                .entries_for_main_worktree_path(group.key.path_list(), host.as_ref())
-                .cloned()
-                .collect();
-            let mut live = HashMap::new();
-            for workspace in &group.workspaces {
-                observed.insert(workspace.entity_id());
-                self.observed
-                    .entry(workspace.entity_id())
-                    .or_insert_with(|| {
-                        cx.observe(workspace, |_, _, cx| {
-                            Self::schedule_update_entries(cx);
-                        })
-                    });
-                if let Some(panel) = workspace.read(cx).panel::<WorkspaceTerminalPanel>(cx) {
-                    observed.insert(panel.entity_id());
-                    self.observed.entry(panel.entity_id()).or_insert_with(|| {
-                        cx.observe(&panel, |_, _, cx| {
-                            Self::schedule_update_entries(cx);
-                        })
-                    });
-                    for terminal in panel.read(cx).terminals(cx) {
-                        live.insert(terminal.id, (workspace.clone(), terminal.has_notification));
-                    }
-                    for metadata in &terminals {
-                        if panel.read(cx).has_pending_terminal(metadata.terminal_id) {
-                            live.insert(metadata.terminal_id, (workspace.clone(), false));
-                        }
-                    }
-                }
-                for terminal in store.read(cx).entries_for_path(
-                    &workspace
-                        .read(cx)
-                        .project()
-                        .read(cx)
-                        .worktree_paths(cx)
-                        .folder_path_list()
-                        .clone(),
-                    host.as_ref(),
-                ) {
-                    if group.key.path_list().is_empty()
-                        && !live.contains_key(&terminal.terminal_id)
-                        && (terminal.workspace_id.is_none()
-                            || terminal.workspace_id != workspace.read(cx).database_id())
-                    {
-                        continue;
-                    }
-                    if !terminals
-                        .iter()
-                        .any(|entry| entry.terminal_id == terminal.terminal_id)
-                    {
-                        terminals.push(terminal.clone());
-                    }
-                }
-            }
-            terminals.sort_by_key(|terminal| std::cmp::Reverse(terminal.created_at));
+            let mut terminals = self.group_terminals(&group, &store, &mut observed, cx);
+            terminals.retain(|terminal| seen.insert(terminal.metadata.terminal_id));
+            terminals.sort_by_key(|terminal| std::cmp::Reverse(terminal.metadata.created_at));
+            all_terminals.extend(terminals.iter().cloned());
             let project_matches = query.is_empty() || title.to_lowercase().contains(&query);
             terminals.retain(|terminal| {
+                let terminal = &terminal.metadata;
                 project_matches
                     || terminal.display_title().to_lowercase().contains(&query)
                     || terminal.title.to_lowercase().contains(&query)
@@ -343,28 +306,10 @@ impl Sidebar {
                 expanded: group.expanded,
             });
             if group.expanded || !query.is_empty() {
-                for metadata in terminals {
-                    if !seen.insert(metadata.terminal_id) {
-                        continue;
-                    }
-                    let (workspace, notified) = live.get(&metadata.terminal_id).map_or_else(
-                        || {
-                            (
-                                group.key.path_list().is_empty().then(|| current.clone()),
-                                false,
-                            )
-                        },
-                        |(workspace, notified)| (Some(workspace.clone()), *notified),
-                    );
-                    entries.push(Entry::Terminal {
-                        key: group.key.clone(),
-                        metadata,
-                        workspace,
-                        notified,
-                    });
-                }
+                entries.extend(terminals.into_iter().map(Entry::Terminal));
             }
         }
+        self.terminals = all_terminals;
         self.observed.retain(|id, _| observed.contains(id));
         #[cfg(windows)]
         terminal_agents::AgentMonitor::watch_entries(
@@ -384,10 +329,10 @@ impl Sidebar {
             for (index, (old, new)) in self.entries.iter().zip(&entries).enumerate() {
                 let height_may_change = match (old, new) {
                     (Entry::Project { .. }, Entry::Project { .. }) => false,
-                    (
-                        Entry::Terminal { metadata: old, .. },
-                        Entry::Terminal { metadata: new, .. },
-                    ) => old.title != new.title || old.custom_title != new.custom_title,
+                    (Entry::Terminal(old), Entry::Terminal(new)) => {
+                        old.metadata.title != new.metadata.title
+                            || old.metadata.custom_title != new.metadata.custom_title
+                    }
                     _ => true,
                 };
                 if height_may_change {
@@ -399,6 +344,94 @@ impl Sidebar {
         cx.notify();
     }
 
+    fn group_terminals(
+        &mut self,
+        group: &workspace::ProjectGroup,
+        store: &Entity<TerminalMetadataStore>,
+        observed: &mut HashSet<EntityId>,
+        cx: &mut Context<Self>,
+    ) -> Vec<SidebarTerminal> {
+        let host = group.key.host();
+        let mut terminals: HashMap<_, _> = store
+            .read(cx)
+            .entries_for_main_worktree_path(group.key.path_list(), host.as_ref())
+            .map(|metadata| (metadata.terminal_id, metadata.clone()))
+            .collect();
+        let mut owners = HashMap::new();
+        for workspace in &group.workspaces {
+            observed.insert(workspace.entity_id());
+            self.observed
+                .entry(workspace.entity_id())
+                .or_insert_with(|| {
+                    cx.observe(workspace, |_, _, cx| {
+                        Self::schedule_update_entries(cx);
+                    })
+                });
+            let state = workspace.read(cx);
+            let panel = state.panel::<WorkspaceTerminalPanel>(cx);
+            let paths = state.project().read(cx).worktree_paths(cx);
+            for metadata in store
+                .read(cx)
+                .entries_for_path(paths.folder_path_list(), host.as_ref())
+            {
+                let id = metadata.terminal_id;
+                if group.key.path_list().is_empty() {
+                    let owns_saved = metadata.workspace_id.is_some()
+                        && metadata.workspace_id == state.database_id();
+                    let owns_live = panel.as_ref().is_some_and(|panel| {
+                        let panel = panel.read(cx);
+                        panel.has_terminal(id) || panel.has_pending_terminal(id)
+                    });
+                    if !owns_saved && !owns_live {
+                        continue;
+                    }
+                }
+                owners
+                    .entry(id)
+                    .or_insert_with(|| (workspace.clone(), false));
+                terminals.entry(id).or_insert_with(|| metadata.clone());
+            }
+            if let Some(panel) = panel {
+                observed.insert(panel.entity_id());
+                self.observed.entry(panel.entity_id()).or_insert_with(|| {
+                    cx.observe(&panel, |_, _, cx| {
+                        Self::schedule_update_entries(cx);
+                    })
+                });
+                for terminal in panel.read(cx).terminals(cx) {
+                    owners.insert(terminal.id, (workspace.clone(), terminal.has_notification));
+                    if let std::collections::hash_map::Entry::Vacant(entry) =
+                        terminals.entry(terminal.id)
+                        && let Some(metadata) = panel.read(cx).terminal_metadata(terminal.id, cx)
+                    {
+                        entry.insert(metadata);
+                    }
+                }
+                for metadata in terminals.values() {
+                    if panel.read(cx).has_pending_terminal(metadata.terminal_id) {
+                        owners.insert(metadata.terminal_id, (workspace.clone(), false));
+                    }
+                }
+            }
+        }
+        terminals
+            .into_values()
+            .map(|metadata| {
+                let (workspace, notified) = owners
+                    .remove(&metadata.terminal_id)
+                    .map_or((None, false), |(workspace, notified)| {
+                        (Some(workspace), notified)
+                    });
+                SidebarTerminal {
+                    key: group.key.clone(),
+                    workspace,
+                    notified,
+                    metadata,
+                }
+            })
+            .collect()
+    }
+
     fn activate_entry(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self.entries.get(index).cloned() else {
             return;
@@ -406,26 +439,26 @@ impl Sidebar {
         self.selection = Some(index);
         match entry {
             Entry::Project { key, .. } => self.open_group(key, false, window, cx),
-            Entry::Terminal {
-                key,
-                metadata,
-                workspace,
-                ..
-            } => {
-                if let Some(workspace) = workspace.or_else(|| {
-                    self.multi_workspace.upgrade().and_then(|multi_workspace| {
-                        multi_workspace.read(cx).workspace_for_paths(
-                            metadata.folder_paths(),
-                            metadata.remote_connection.as_ref(),
-                            cx,
-                        )
-                    })
-                }) {
-                    self.activate_terminal(workspace, metadata, window, cx);
-                } else {
-                    self.open_terminal_workspace(key, metadata, window, cx);
-                }
-            }
+            Entry::Terminal(terminal) => self.open_sidebar_terminal(terminal, window, cx),
+        }
+    }
+
+    fn open_sidebar_terminal(
+        &mut self,
+        terminal: SidebarTerminal,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let SidebarTerminal {
+            key,
+            metadata,
+            workspace,
+            ..
+        } = terminal;
+        if let Some(workspace) = workspace {
+            self.activate_terminal(workspace, metadata, window, cx);
+        } else if !metadata.folder_paths().is_empty() {
+            self.open_terminal_workspace(key, metadata, window, cx);
         }
     }
 
@@ -607,11 +640,11 @@ impl Sidebar {
     }
 
     fn close_selected_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Entry::Terminal {
+        let Some(Entry::Terminal(SidebarTerminal {
             metadata,
             workspace,
             ..
-        }) = self
+        })) = self
             .selection
             .and_then(|index| self.entries.get(index))
             .cloned()
@@ -686,7 +719,7 @@ impl Sidebar {
         }
         let current = choices.iter().position(|(_, entry)| match entry {
             Entry::Project { key, .. } => *key == active_key,
-            Entry::Terminal { metadata, .. } => Some(metadata.terminal_id) == active_terminal,
+            Entry::Terminal(terminal) => Some(terminal.metadata.terminal_id) == active_terminal,
         });
         let index = current.map_or(if forward { 0 } else { choices.len() - 1 }, |index| {
             if forward {
@@ -712,9 +745,11 @@ impl Sidebar {
         let selected = self.selection == Some(index);
         match entry {
             Entry::Project {
-                key, title, branch, ..
+                key,
+                title,
+                branch,
+                expanded,
             } => {
-                let expanded = !self.is_group_collapsed(&key, cx);
                 let toggle_key = key.clone();
                 let new_key = key.clone();
                 let menu_key = key.clone();
@@ -890,12 +925,12 @@ impl Sidebar {
                     }))
                     .into_any_element()
             }
-            Entry::Terminal {
+            Entry::Terminal(SidebarTerminal {
                 metadata,
                 workspace,
                 notified,
                 ..
-            } => {
+            }) => {
                 let active = workspace.as_ref().is_some_and(|workspace| {
                     self.multi_workspace
                         .upgrade()
@@ -990,23 +1025,22 @@ impl Sidebar {
             self.activate_entry(self.selection.unwrap_or(0), window, cx);
         }
     }
-    fn is_group_collapsed(&self, key: &ProjectGroupKey, cx: &App) -> bool {
-        self.multi_workspace
-            .upgrade()
-            .and_then(|mw| {
-                mw.read(cx)
-                    .group_state_by_key(key)
-                    .map(|state| !state.expanded)
-            })
-            .unwrap_or(false)
-    }
-    fn set_group_expanded(&self, key: &ProjectGroupKey, expanded: bool, cx: &mut Context<Self>) {
+    fn set_group_expanded(
+        &mut self,
+        key: &ProjectGroupKey,
+        expanded: bool,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(mw) = self.multi_workspace.upgrade() {
             mw.update(cx, |mw, cx| {
                 if let Some(state) = mw.group_state_by_key_mut(key) {
                     state.expanded = expanded;
+                    mw.serialize(cx);
+                } else if expanded {
+                    self.collapsed_transient_groups.remove(key);
+                } else {
+                    self.collapsed_transient_groups.insert(key.clone());
                 }
-                mw.serialize(cx);
             });
         }
     }
@@ -1277,7 +1311,7 @@ impl WorkspaceSidebar for Sidebar {
     fn has_notifications(&self, _: &App) -> bool {
         self.entries
             .iter()
-            .any(|entry| matches!(entry, Entry::Terminal { notified: true, .. }))
+            .any(|entry| matches!(entry, Entry::Terminal(terminal) if terminal.notified))
     }
     fn side(&self, cx: &App) -> SidebarSide {
         WorkspaceSidebarSettings::get_global(cx).side()
@@ -1304,19 +1338,11 @@ impl WorkspaceSidebar for Sidebar {
             .read(cx)
             .panel::<WorkspaceTerminalPanel>(cx)
             .and_then(|panel| panel.read(cx).active_terminal_id());
-        let groups = multi_workspace.read(cx).project_group_keys();
-        let store = TerminalMetadataStore::global(cx);
-        let mut entries: Vec<_> = store
-            .read(cx)
-            .entries()
-            .filter(|metadata| {
-                let key = ProjectGroupKey::from_worktree_paths(
-                    &metadata.worktree_paths,
-                    metadata.remote_connection.clone(),
-                );
-                groups.iter().any(|group| group.matches(&key))
-            })
-            .cloned()
+        self.update_entries(cx);
+        let mut entries: Vec<_> = self
+            .terminals
+            .iter()
+            .map(|terminal| terminal.metadata.clone())
             .collect();
         entries.sort_by_key(|metadata| {
             (
@@ -1344,13 +1370,16 @@ impl WorkspaceSidebar for Sidebar {
                         });
                     }
                     match event {
-                        TerminalSwitcherEvent::Confirmed(metadata) => {
-                            let metadata = metadata.clone();
-                            let key = ProjectGroupKey::from_worktree_paths(
-                                &metadata.worktree_paths,
-                                metadata.remote_connection.clone(),
-                            );
-                            this.open_terminal_workspace(key, metadata, window, cx);
+                        TerminalSwitcherEvent::Confirmed(id) => {
+                            this.update_entries(cx);
+                            if let Some(terminal) = this
+                                .terminals
+                                .iter()
+                                .find(|terminal| terminal.metadata.terminal_id == *id)
+                                .cloned()
+                            {
+                                this.open_sidebar_terminal(terminal, window, cx);
+                            }
                         }
                         TerminalSwitcherEvent::Dismissed => {
                             if let Some(focus) = &previous_focus {

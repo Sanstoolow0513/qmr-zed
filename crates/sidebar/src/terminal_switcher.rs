@@ -1,10 +1,12 @@
 use gpui::{EventEmitter, FocusHandle, Focusable, Modifiers, ModifiersChangedEvent, ScrollHandle};
-use terminal_view::terminal_metadata_store::TerminalMetadata;
+use terminal_view::{
+    terminal_metadata_store::TerminalMetadata, workspace_terminal_panel::TerminalId,
+};
 use ui::prelude::*;
 use zed_actions::workspace_sidebar::ToggleTerminalSwitcher;
 
 pub(crate) enum TerminalSwitcherEvent {
-    Confirmed(TerminalMetadata),
+    Confirmed(TerminalId),
     Dismissed,
 }
 
@@ -64,7 +66,7 @@ impl TerminalSwitcher {
 
     fn confirm(&mut self, cx: &mut Context<Self>) {
         if let Some(entry) = self.entries.get(self.selected) {
-            cx.emit(TerminalSwitcherEvent::Confirmed(entry.clone()));
+            cx.emit(TerminalSwitcherEvent::Confirmed(entry.terminal_id));
         } else {
             cx.emit(TerminalSwitcherEvent::Dismissed);
         }

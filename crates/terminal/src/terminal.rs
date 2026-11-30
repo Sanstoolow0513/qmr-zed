@@ -1624,7 +1624,16 @@ impl Terminal {
             TerminalBackendEvent::Bell => {
                 cx.emit(Event::Bell);
             }
-            TerminalBackendEvent::Exit => self.register_shell_exit(None, cx),
+            TerminalBackendEvent::Exit => {
+                // The PTY has drained. Retained output must not keep a sender that could
+                // signal a reused process ID when the view is eventually dropped.
+                if let TerminalType::Pty { resources, .. } = &mut self.terminal_type {
+                    *resources = PtyResources::Released;
+                    self.output_processor = None;
+                    cx.notify();
+                }
+                self.register_shell_exit(None, cx);
+            }
             TerminalBackendEvent::MouseCursorDirty => {
                 //NOOP, Handled in render
             }
@@ -3056,15 +3065,17 @@ impl Terminal {
         let TerminalType::Pty { resources, info } = &mut self.terminal_type else {
             return;
         };
+        // The terminal is retained past the command, so drop the parse buffer's
+        // reservation; `write_output` builds a new one if it is called again.
+        self.output_processor = None;
         let PtyResources::Active(pty_tx) = std::mem::replace(resources, PtyResources::Released)
         else {
             return;
         };
+        if self.child_exited.is_some() {
+            return;
+        }
         let info = info.clone();
-
-        // The terminal is retained past the command, so drop the parse buffer's
-        // reservation; `write_output` builds a new one if it is called again.
-        self.output_processor = None;
 
         pty_tx.shutdown();
         info.terminate_child_process();

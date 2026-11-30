@@ -2616,6 +2616,72 @@ mod test {
     use workspace::{OpenOptions, Workspace};
 
     #[gpui::test]
+    async fn test_bang_opens_output_and_read_bang_inserts_it(cx: &mut TestAppContext) {
+        use gpui::{Focusable as _, UpdateGlobal as _};
+        use terminal_view::workspace_terminal_panel::{self, WorkspaceTerminalPanel};
+
+        cx.executor().allow_parking();
+        VimTestContext::init(cx);
+        let app_state = cx.update(workspace::AppState::test);
+        cx.update(|cx| {
+            editor::init(cx);
+            workspace::init(app_state.clone(), cx);
+            workspace_terminal_panel::init(cx);
+            VimTestContext::init_keybindings(true, cx);
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.terminal.get_or_insert_default().project.shell =
+                        Some(settings::Shell::Program("unused-interactive-shell".into()));
+                });
+            });
+        });
+        let project = project::Project::test(app_state.fs.clone(), [], cx).await;
+        let buffer = project
+            .update(cx, |project, cx| project.create_buffer(None, false, cx))
+            .await
+            .unwrap();
+        let (multi, cx) = cx.add_window_view(|window, cx| {
+            workspace::MultiWorkspace::test_new(project.clone(), window, cx)
+        });
+        let workspace = multi.read_with(cx, |multi, _| multi.workspace().clone());
+        let (editor, panel) = workspace.update_in(cx, |workspace, window, cx| {
+            let editor = cx.new(|cx| Editor::for_buffer(buffer, Some(project), window, cx));
+            workspace.add_item_to_active_pane(Box::new(editor.clone()), None, true, window, cx);
+            let panel = cx.new(|cx| WorkspaceTerminalPanel::new(workspace, window, cx));
+            workspace.add_panel(panel.clone(), window, cx);
+            editor.focus_handle(cx).focus(window, cx);
+            (editor, panel)
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes(":");
+        cx.simulate_input("!echo vim-host");
+        cx.simulate_keystrokes("enter");
+        cx.condition(&panel, |panel, _| panel.active_terminal_id().is_some())
+            .await;
+        assert!(editor.read_with(cx, |editor, cx| editor.text(cx).is_empty()));
+        cx.simulate_keystrokes(":");
+        cx.simulate_input("read !echo vim-host");
+        cx.simulate_keystrokes("enter");
+        cx.condition(&editor, |editor, cx| editor.text(cx).contains("vim-host"))
+            .await;
+        let terminal = panel.read_with(cx, |panel, cx| {
+            panel
+                .visible_terminal_view()
+                .unwrap()
+                .read(cx)
+                .terminal()
+                .clone()
+        });
+        cx.condition(&terminal, |terminal, _| {
+            !terminal.has_active_pty_resources()
+        })
+        .await;
+        assert!(terminal.read_with(cx, |terminal, _| {
+            terminal.get_content().contains("vim-host")
+        }));
+    }
+
+    #[gpui::test]
     async fn test_command_basics(cx: &mut TestAppContext) {
         let mut cx = NeovimBackedTestContext::new(cx).await;
 

@@ -3,6 +3,144 @@ use gpui::TestAppContext;
 use util::path;
 
 #[gpui::test]
+async fn folderless_terminals_follow_their_owner_across_project_switches(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        let settings = SettingsStore::test(cx);
+        cx.set_global(settings);
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+        editor::init(cx);
+        terminal_view::workspace_terminal_panel::init(cx);
+    });
+    let fs = fs::FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/project"), serde_json::json!({}))
+        .await;
+    let first_project = project::Project::test(fs.clone(), [], cx).await;
+    let second_project = project::Project::test(fs.clone(), [], cx).await;
+    let other_project = project::Project::test(fs.clone(), [], cx).await;
+    let named_project = project::Project::test(fs, [path!("/project").as_ref()], cx).await;
+    let other_window =
+        cx.add_window(|window, cx| MultiWorkspace::test_new(other_project, window, cx));
+    let other_id = other_window
+        .update(cx, |mw, _, cx| {
+            mw.set_random_database_id(cx);
+            mw.workspace().read(cx).database_id().unwrap()
+        })
+        .unwrap();
+    let (multi, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(first_project, window, cx));
+    let (first, second) = multi.update_in(cx, |multi, window, cx| {
+        multi.set_random_database_id(cx);
+        let first = multi.workspace().clone();
+        let second = multi.test_add_workspace(second_project, window, cx);
+        (first, second)
+    });
+    let panel = second.update_in(cx, |workspace, window, cx| {
+        assert!(workspace.database_id().is_none());
+        let panel = cx.new(|cx| WorkspaceTerminalPanel::new(workspace, window, cx));
+        workspace.add_panel(panel.clone(), window, cx);
+        WorkspaceTerminalPanel::run_shell_command(workspace, "echo scratch".into(), window, cx);
+        panel
+    });
+    cx.condition(&panel, |panel, _| panel.active_terminal_id().is_some())
+        .await;
+    let (second_id, original_view) = panel.read_with(cx, |panel, _| {
+        (
+            panel.active_terminal_id().unwrap(),
+            panel.visible_terminal_view().unwrap().clone(),
+        )
+    });
+    multi.update_in(cx, |multi, window, cx| {
+        multi.test_add_workspace(named_project, window, cx);
+    });
+    let sidebar = cx.new_window_entity(|window, cx| Sidebar::new(multi.clone(), window, cx));
+    multi.update(cx, |multi, cx| {
+        multi.register_sidebar(sidebar.clone(), cx);
+        multi.open_sidebar(cx);
+    });
+    cx.run_until_parked();
+    let first_id = TerminalId::from_key_string("8e8ab7c0-09df-47db-bbc9-666d38165931").unwrap();
+    let foreign_id = TerminalId::from_key_string("8e8ab7c0-09df-47db-bbc9-666d38165933").unwrap();
+    cx.update(|_, cx| {
+        let owners = [
+            (first_id, first.read(cx).database_id().unwrap()),
+            (foreign_id, other_id),
+        ];
+        TerminalMetadataStore::global(cx).update(cx, |store, cx| {
+            for (terminal_id, owner) in owners {
+                store.save(
+                    TerminalMetadata {
+                        terminal_id,
+                        workspace_id: Some(owner),
+                        force_local: false,
+                        title: "Scratch".into(),
+                        custom_title: None,
+                        created_at: chrono::Utc::now(),
+                        worktree_paths: Default::default(),
+                        remote_connection: None,
+                        working_directory: None,
+                    },
+                    cx,
+                );
+            }
+        });
+    });
+    cx.run_until_parked();
+    sidebar.update_in(cx, |sidebar, window, cx| {
+        let owners: HashMap<_, _> = sidebar
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                let Entry::Terminal(terminal) = entry else {
+                    return None;
+                };
+                Some((
+                    terminal.metadata.terminal_id,
+                    terminal.workspace.clone().unwrap(),
+                ))
+            })
+            .collect();
+        assert_eq!(
+            owners,
+            HashMap::from([(first_id, first.clone()), (second_id, second.clone())])
+        );
+        sidebar.set_group_expanded(&first.read(cx).project_group_key(cx), false, cx);
+        sidebar
+            .filter_editor
+            .update(cx, |editor, cx| editor.set_text("unmatched", window, cx));
+        sidebar.update_entries(cx);
+        assert!(sidebar.entries.is_empty());
+        sidebar.toggle_terminal_switcher(false, window, cx);
+        let switcher = sidebar.switcher.as_ref().unwrap();
+        assert_eq!(
+            switcher
+                .read(cx)
+                .entries()
+                .iter()
+                .map(|entry| entry.terminal_id)
+                .collect::<HashSet<_>>(),
+            HashSet::from([first_id, second_id])
+        );
+        switcher.update(cx, |_, cx| {
+            cx.emit(TerminalSwitcherEvent::Confirmed(second_id))
+        });
+    });
+    assert_eq!(
+        multi.read_with(cx, |multi, _| multi.workspace().clone()),
+        second
+    );
+    panel.read_with(cx, |panel, _| {
+        assert_eq!(panel.visible_terminal_view(), Some(&original_view))
+    });
+    let terminal = original_view.read_with(cx, |view, _| view.terminal().clone());
+    cx.condition(&terminal, |terminal, _| {
+        !terminal.has_active_pty_resources()
+    })
+    .await;
+    assert!(terminal.read_with(cx, |terminal, _| terminal.get_content().contains("scratch")));
+}
+
+#[gpui::test]
 async fn saved_terminals_remain_visible_after_project_path_changes(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let settings = SettingsStore::test(cx);
@@ -89,7 +227,7 @@ async fn saved_terminals_remain_visible_after_project_path_changes(cx: &mut Test
                 .entries
                 .iter()
                 .filter_map(|entry| match entry {
-                    Entry::Terminal { metadata, .. } => Some(metadata.terminal_id),
+                    Entry::Terminal(terminal) => Some(terminal.metadata.terminal_id),
                     Entry::Project { .. } => None,
                 })
                 .collect();
@@ -288,7 +426,7 @@ async fn terminal_rows_reflow_after_resizing_and_renaming(cx: &mut TestAppContex
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         sidebar.read_with(cx, |sidebar, _| {
-            assert!(matches!(sidebar.entries[1], Entry::Terminal { .. }));
+            assert!(matches!(sidebar.entries[1], Entry::Terminal(_)));
             sidebar.list_state.bounds_for_item(1).unwrap().size.height
         })
     };

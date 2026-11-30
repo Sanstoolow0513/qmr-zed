@@ -2861,27 +2861,9 @@ mod tests {
 
     #[gpui::test]
     async fn test_custom_title_initially_none(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-
-        let (project, workspace) = init_test(cx).await;
-
-        let terminal = project
-            .update(cx, |project, cx| project.create_terminal_shell(None, cx))
-            .await
-            .unwrap();
-
-        let terminal_view = cx
-            .add_window(|window, cx| {
-                TerminalView::new(
-                    terminal,
-                    workspace.downgrade(),
-                    project.downgrade(),
-                    window,
-                    cx,
-                )
-            })
-            .root(cx)
-            .unwrap();
+        let (project, _, window_handle) = init_test_with_window(cx).await;
+        let (_, _, terminal_view) =
+            add_display_only_terminal(&project, window_handle, false, false, cx);
 
         terminal_view.update(cx, |view, _cx| {
             assert!(view.custom_title().is_none());
@@ -2890,27 +2872,9 @@ mod tests {
 
     #[gpui::test]
     async fn test_set_custom_title(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-
-        let (project, workspace) = init_test(cx).await;
-
-        let terminal = project
-            .update(cx, |project, cx| project.create_terminal_shell(None, cx))
-            .await
-            .unwrap();
-
-        let terminal_view = cx
-            .add_window(|window, cx| {
-                TerminalView::new(
-                    terminal,
-                    workspace.downgrade(),
-                    project.downgrade(),
-                    window,
-                    cx,
-                )
-            })
-            .root(cx)
-            .unwrap();
+        let (project, _, window_handle) = init_test_with_window(cx).await;
+        let (_, _, terminal_view) =
+            add_display_only_terminal(&project, window_handle, false, false, cx);
 
         terminal_view.update(cx, |view, cx| {
             view.set_custom_title(Some("frontend".to_string()), cx);
@@ -2920,27 +2884,9 @@ mod tests {
 
     #[gpui::test]
     async fn test_set_custom_title_empty_becomes_none(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-
-        let (project, workspace) = init_test(cx).await;
-
-        let terminal = project
-            .update(cx, |project, cx| project.create_terminal_shell(None, cx))
-            .await
-            .unwrap();
-
-        let terminal_view = cx
-            .add_window(|window, cx| {
-                TerminalView::new(
-                    terminal,
-                    workspace.downgrade(),
-                    project.downgrade(),
-                    window,
-                    cx,
-                )
-            })
-            .root(cx)
-            .unwrap();
+        let (project, _, window_handle) = init_test_with_window(cx).await;
+        let (_, _, terminal_view) =
+            add_display_only_terminal(&project, window_handle, false, false, cx);
 
         terminal_view.update(cx, |view, cx| {
             view.set_custom_title(Some("test".to_string()), cx);
@@ -2956,27 +2902,9 @@ mod tests {
 
     #[gpui::test]
     async fn test_tab_content_uses_custom_title(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-
-        let (project, workspace) = init_test(cx).await;
-
-        let terminal = project
-            .update(cx, |project, cx| project.create_terminal_shell(None, cx))
-            .await
-            .unwrap();
-
-        let terminal_view = cx
-            .add_window(|window, cx| {
-                TerminalView::new(
-                    terminal,
-                    workspace.downgrade(),
-                    project.downgrade(),
-                    window,
-                    cx,
-                )
-            })
-            .root(cx)
-            .unwrap();
+        let (project, _, window_handle) = init_test_with_window(cx).await;
+        let (_, _, terminal_view) =
+            add_display_only_terminal(&project, window_handle, false, false, cx);
 
         terminal_view.update(cx, |view, cx| {
             view.set_custom_title(Some("my-server".to_string()), cx);
@@ -3162,27 +3090,9 @@ mod tests {
     async fn test_tab_content_shows_terminal_title_when_custom_title_directly_set_empty(
         cx: &mut TestAppContext,
     ) {
-        cx.executor().allow_parking();
-
-        let (project, workspace) = init_test(cx).await;
-
-        let terminal = project
-            .update(cx, |project, cx| project.create_terminal_shell(None, cx))
-            .await
-            .unwrap();
-
-        let terminal_view = cx
-            .add_window(|window, cx| {
-                TerminalView::new(
-                    terminal,
-                    workspace.downgrade(),
-                    project.downgrade(),
-                    window,
-                    cx,
-                )
-            })
-            .root(cx)
-            .unwrap();
+        let (project, _, window_handle) = init_test_with_window(cx).await;
+        let (_, _, terminal_view) =
+            add_display_only_terminal(&project, window_handle, false, false, cx);
 
         terminal_view.update(cx, |view, cx| {
             view.custom_title = Some("".to_string());
