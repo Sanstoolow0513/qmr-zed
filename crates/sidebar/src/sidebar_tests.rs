@@ -4,12 +4,14 @@ use util::path;
 
 #[gpui::test]
 async fn opening_a_project_keeps_ungrouped_shells_in_the_same_window(cx: &mut TestAppContext) {
+    use terminal_view::workspace_terminal_panel::test_support;
     cx.executor().allow_parking();
     let app = cx.update(workspace::AppState::test);
     cx.update(|cx| {
         project::DisableAiSettings::register(cx);
         editor::init(cx);
         terminal_view::workspace_terminal_panel::init(cx);
+        test_support::configure_interactive_shell(cx);
     });
     let folder = std::path::PathBuf::from(path!("/project"));
     app.fs
@@ -28,14 +30,7 @@ async fn opening_a_project_keeps_ungrouped_shells_in_the_same_window(cx: &mut Te
         });
         panel
     });
-    cx.condition(&panel, |panel, _| panel.active_terminal_id().is_some())
-        .await;
-    let (id, view) = panel.read_with(cx, |panel, _| {
-        (
-            panel.active_terminal_id().unwrap(),
-            panel.visible_terminal_view().unwrap().clone(),
-        )
-    });
+    let (id, view) = test_support::wait_for_ready_shell(&panel, cx).await;
     let sidebar = cx.new_window_entity(|window, cx| Sidebar::new(multi.clone(), window, cx));
     multi.update(cx, |multi, cx| multi.register_sidebar(sidebar.clone(), cx));
     let named = multi

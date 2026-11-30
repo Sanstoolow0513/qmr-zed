@@ -1751,6 +1751,85 @@ impl Render for WorkspaceTerminalPanel {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
+    use super::{TerminalId, TerminalView, WorkspaceTerminalPanel};
+    use gpui::{App, Entity, FutureExt as _, TestAppContext, UpdateGlobal as _};
+    use settings::{DirenvSettings, SettingsStore, Shell};
+    use std::time::Duration;
+    use util::shell::ShellKind;
+
+    const READY_LINE: &str = "qmr-test-shell-ready";
+
+    pub fn configure_interactive_shell(cx: &mut App) {
+        let (program, args) = if cfg!(windows) {
+            let program = util::shell::get_windows_system_shell();
+            let args = if ShellKind::new(&program, true) == ShellKind::Cmd {
+                vec!["/d", "/q", "/k", "echo", READY_LINE]
+            } else {
+                vec![
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-NoExit",
+                    "-Command",
+                    "Write-Output",
+                    READY_LINE,
+                ]
+            };
+            (program, args)
+        } else {
+            (
+                "/bin/sh".to_owned(),
+                vec!["-c", "echo \"$1\"; exec /bin/sh -i", "sh", READY_LINE],
+            )
+        };
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.project.load_direnv = Some(DirenvSettings::Disabled);
+                settings.terminal.get_or_insert_default().project.shell =
+                    Some(Shell::WithArguments {
+                        program,
+                        args: args.into_iter().map(str::to_owned).collect(),
+                        title_override: None,
+                    });
+            })
+        });
+    }
+
+    pub async fn wait_for_ready_shell(
+        panel: &Entity<WorkspaceTerminalPanel>,
+        cx: &mut TestAppContext,
+    ) -> (TerminalId, Entity<TerminalView>) {
+        cx.condition(panel, |panel, _| panel.visible_terminal_view().is_some())
+            .await;
+        let (id, view) = panel.read_with(cx, |panel, _| {
+            (
+                panel.active_terminal_id().unwrap(),
+                panel.visible_terminal_view().unwrap().clone(),
+            )
+        });
+        // Windows can display 0xc0000142 if the owning window closes a ConPTY
+        // before the child attaches. A view can already exist at that point.
+        let terminal = view.read_with(cx, |view, _| view.terminal().clone());
+        terminal
+            .condition::<terminal::Event>(cx, |terminal, _| {
+                !terminal.has_active_pty_resources()
+                    || terminal
+                        .get_content()
+                        .lines()
+                        .any(|line| line.trim() == READY_LINE)
+            })
+            .with_timeout(Duration::from_secs(15), &cx.executor())
+            .await
+            .expect("test shell did not print its startup message");
+        assert!(
+            terminal.read_with(cx, |terminal, _| terminal.has_active_pty_resources()),
+            "test shell exited during startup"
+        );
+        (id, view)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -6957,11 +6957,12 @@ mod tests {
 
     #[gpui::test]
     async fn ungrouped_terminal_restores_beside_the_active_project(cx: &mut TestAppContext) {
-        use terminal_view::workspace_terminal_panel::WorkspaceTerminalPanel;
+        use terminal_view::workspace_terminal_panel::{WorkspaceTerminalPanel, test_support};
         use workspace::OpenMode;
 
         cx.executor().allow_parking();
         let app = init_test(cx);
+        cx.update(test_support::configure_interactive_shell);
         let folder = PathBuf::from(path!("/project"));
         app.fs.as_fake().insert_tree(&folder, json!({})).await;
         let opened = cx
@@ -6992,9 +6993,7 @@ mod tests {
                 })
             })
             .unwrap();
-        cx.condition(&panel, |panel, _| panel.active_terminal_id().is_some())
-            .await;
-        let terminal_id = panel.read_with(cx, |panel, _| panel.active_terminal_id().unwrap());
+        let (terminal_id, _) = test_support::wait_for_ready_shell(&panel, cx).await;
         let scratch_id = scratch.read_with(cx, |workspace, _| workspace.database_id().unwrap());
         let project = window
             .update(cx, |multi, window, cx| {
@@ -7037,10 +7036,8 @@ mod tests {
                 owner.read(cx).panel::<WorkspaceTerminalPanel>(cx).unwrap()
             })
             .unwrap();
-        cx.condition(&panel, |panel, _| {
-            panel.active_terminal_id() == Some(terminal_id)
-        })
-        .await;
+        let (restored_id, _) = test_support::wait_for_ready_shell(&panel, cx).await;
+        assert_eq!(restored_id, terminal_id);
     }
 
     #[gpui::test]
