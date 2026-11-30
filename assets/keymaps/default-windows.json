@@ -188,6 +188,7 @@
     "bindings": {
       "ctrl-f": "workspace_terminal::ToggleSearch",
       "ctrl-w": "workspace_terminal::CloseTerminal",
+      "ctrl-shift-w": "workspace_terminal::CloseTerminal",
       "f2": "workspace_terminal::RenameTerminal",
       "ctrl-n": "workspace_terminal::NewTerminal",
       "ctrl-shift-e": "project_panel::ToggleFocus",
@@ -1051,6 +1052,7 @@
     "bindings": {
       "ctrl-f": "workspace_terminal::ToggleSearch",
       "ctrl-w": "workspace_terminal::CloseTerminal",
+      "ctrl-shift-w": "workspace_terminal::CloseTerminal",
       "f2": "workspace_terminal::RenameTerminal",
       "ctrl-n": "workspace_terminal::NewTerminal",
     },

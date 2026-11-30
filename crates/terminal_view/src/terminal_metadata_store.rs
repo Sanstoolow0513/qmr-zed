@@ -621,6 +621,21 @@ impl Domain for TerminalThreadMetadataDb {
             WHERE j.type = 'integer' AND typeof(j.key) = 'integer'
                 AND (j.path = '$.items' OR j.path LIKE '%.Pane.children');
     "#,
+        // The panel import also captured tabs without metadata. Their pending rows may
+        // already have been consumed, so exclude those tabs even if the queue is empty.
+        r#"
+        INSERT OR IGNORE INTO pending_sidebar_terminals(workspace_id, item_id)
+            SELECT i.workspace_id, i.item_id
+            FROM items i LEFT JOIN terminals t USING(workspace_id, item_id)
+            WHERE i.kind = 'Terminal' AND t.item_id IS NULL
+            EXCEPT
+            SELECT w.workspace_id, j.atom
+            FROM workspaces w
+            JOIN kv_store k ON k.key = '"TerminalPanel"-"' || w.workspace_id || '"'
+            JOIN json_tree(CASE WHEN json_valid(k.value) THEN k.value ELSE '{}' END, '$.items') j
+            WHERE j.type = 'integer' AND typeof(j.key) = 'integer'
+                AND (j.path = '$.items' OR j.path LIKE '%.Pane.children');
+    "#,
     ];
 }
 
@@ -829,15 +844,30 @@ mod tests {
         db.write(|conn| {
             conn.exec("INSERT INTO workspaces(workspace_id) VALUES(1),(2),(3)")?()?;
             conn.exec("INSERT INTO panes(pane_id, workspace_id, active) VALUES(1,1,1)")?()?;
-            conn.exec("INSERT INTO items(item_id,workspace_id,pane_id,kind,position,active) VALUES(10,1,1,'Terminal',0,1),(11,1,1,'Editor',1,0)")?()?;
+            conn.exec("INSERT INTO items(item_id,workspace_id,pane_id,kind,position,active) VALUES
+                (10,1,1,'Terminal',0,1),(11,1,1,'Editor',1,0),
+                (13,1,1,'Terminal',2,0),(14,1,1,'Terminal',3,0)")?()?;
             conn.exec("INSERT INTO terminals(workspace_id,item_id,working_directory_path,custom_title) VALUES(1,10,'/project/sub','named shell'),(1,11,'/stale',NULL),(1,12,'/other',NULL),(2,10,'/remote','named shell')")?()?;
             let mut layout = conn.exec_bound::<(&str,&str)>("INSERT INTO kv_store(key,value) VALUES(?,?)")?;
-            layout((r#""TerminalPanel"-"1""#, r#"{"items":{"Group":{"children":[{"Pane":{"children":[10,12],"active_item":12,"pinned_count":1}}],"flexes":[9]}}}"#))?;
+            layout((r#""TerminalPanel"-"1""#, r#"{"items":{"Group":{"children":[{"Pane":{"children":[10,12,14],"active_item":12,"pinned_count":1}}],"flexes":[9]}}}"#))?;
             layout((r#""TerminalPanel"-"2""#, r#"{"items":[10,21],"active_item_id":10}"#))?;
             layout((r#""TerminalPanel"-"3""#, "{"))?;
+            conn.migrate(
+                TerminalThreadMetadataDb::NAME,
+                &TerminalThreadMetadataDb::MIGRATIONS[..2],
+                &mut TerminalThreadMetadataDb::should_allow_migration_change,
+            )?;
+            // Tab 14 was already imported from the panel before this upgrade.
+            let imported = conn.select::<i64>(
+                "DELETE FROM pending_sidebar_terminals
+                 WHERE workspace_id = 1 AND item_id = 14 RETURNING item_id",
+            )?()?;
+            assert_eq!(imported, vec![14]);
             TerminalThreadMetadataDb::migrate(conn)?;
-            assert_eq!(conn.select::<(i64,i64)>("SELECT workspace_id,item_id FROM pending_sidebar_terminals ORDER BY 1,2")?()?,
-                vec![(1,10),(1,12),(2,10),(2,21)]);
+            let pending = conn.select::<(i64, i64)>(
+                "SELECT workspace_id, item_id FROM pending_sidebar_terminals ORDER BY 1, 2",
+            )?()?;
+            assert_eq!(pending, vec![(1, 10), (1, 12), (1, 13), (2, 10), (2, 21)]);
             anyhow::Ok(())
         }).await.unwrap();
 
@@ -857,7 +887,11 @@ mod tests {
         };
         import(cx).await.unwrap();
         let rows = db.list().unwrap();
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 3);
+        assert!(
+            rows.iter()
+                .any(|row| row.custom_title.is_none() && row.working_directory.is_none())
+        );
         let named = rows
             .iter()
             .find(|row| row.custom_title.as_deref() == Some("named shell"))
@@ -871,7 +905,7 @@ mod tests {
         store.update(cx, |store, cx| store.delete(id, cx));
         cx.run_until_parked();
         import(cx).await.unwrap();
-        assert_eq!(db.list().unwrap().len(), 1);
+        assert_eq!(db.list().unwrap().len(), 2);
         assert!(store.read_with(cx, |store, _| store.entry(id).is_none()));
         assert_eq!(
             db.select::<i64>("SELECT DISTINCT workspace_id FROM pending_sidebar_terminals")

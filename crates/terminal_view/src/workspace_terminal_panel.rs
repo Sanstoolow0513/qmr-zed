@@ -499,6 +499,9 @@ impl WorkspaceTerminalPanel {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) {
+        if !workspace.project().read(cx).supports_terminal(cx) {
+            return;
+        }
         Self::with_panel(
             workspace,
             window,
@@ -1734,6 +1737,45 @@ mod tests {
             );
             terminal_id
         })
+    }
+
+    #[gpui::test]
+    async fn shell_command_rejects_collaboration_guests(cx: &mut TestAppContext) {
+        init_test(cx);
+        let project = Project::test(fs::FakeFs::new(cx.executor()), [], cx).await;
+        project.update(cx, |project, _| project.mark_as_collab_for_testing());
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| WorkspaceTerminalPanel::new(workspace, window, cx));
+            workspace.add_panel(panel.clone(), window, cx);
+            WorkspaceTerminalPanel::run_shell_command(workspace, "echo test".into(), window, cx);
+            assert!(panel.read(cx).pending_terminal_spawns.is_empty());
+            assert!(workspace.expanded_dock_position(cx).is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn close_shortcut_targets_the_focused_terminal(cx: &App) {
+        let shortcut = [gpui::Keystroke::parse("ctrl-shift-w").unwrap()];
+        for asset in ["keymaps/default-windows.json", "keymaps/default-linux.json"] {
+            let bindings =
+                settings::KeymapFile::load_asset_allow_partial_failure(asset, cx).unwrap();
+            let keymap = gpui::Keymap::new(bindings);
+            for (parent, action) in [
+                ("WorkspaceTerminal", "workspace_terminal::CloseTerminal"),
+                ("Pane", "pane::CloseActiveItem"),
+            ] {
+                let contexts = ["Workspace", parent, "Terminal"]
+                    .map(|context| gpui::KeyContext::parse(context).unwrap());
+                let (matches, _) = keymap.bindings_for_input(&shortcut, &contexts);
+                assert_eq!(
+                    matches.first().map(|binding| binding.action().name()),
+                    Some(action),
+                    "{asset} in {parent}",
+                );
+            }
+        }
     }
 
     #[gpui::test]

@@ -540,7 +540,7 @@ are set separately from shell appearance.
 
     // Terminal scrollbar
     "scrollbar": {
-      "show": null                       // Show/hide: (auto, system, always, never)
+      "show": null // Show/hide: (auto, system, always, never)
     },
     // Terminal Font Settings
     "font_family": "Fira Code",
@@ -549,8 +549,9 @@ are set separately from shell appearance.
     // Terminal line height: comfortable (1.618), standard(1.3) or `{ "custom": 2 }`
     "line_height": "comfortable",
 
-    "max_scroll_history_lines": 10000,   // Scrollback history (0=disable, max=100000)
+    "max_scroll_history_lines": 10000 // Scrollback history (0=disable, max=100000)
   }
+}
 ```
 
 See [Terminal settings](./reference/all-settings.md#terminal) for additional non-visual customization options.
