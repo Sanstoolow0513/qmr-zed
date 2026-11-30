@@ -351,6 +351,7 @@
   "Commit message title exceeds {max_title_length}-character limit.": "Commit message title exceeds {max_title_length}-character limit.",
   "Compact": "Compact",
   "Compact\nUI\nLabel": "Compact\nUI\nLabel",
+  "Compare": "Compare",
   "Compare Marked Files": "Compare Marked Files",
   "Compare with a specific branch": "Compare with a specific branch",
   "Complete": "Complete",

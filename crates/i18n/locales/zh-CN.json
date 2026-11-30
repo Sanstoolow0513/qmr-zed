@@ -351,6 +351,7 @@
   "Commit message title exceeds {max_title_length}-character limit.": "提交信息标题超过 {max_title_length} 个字符的限制。",
   "Compact": "紧凑",
   "Compact\nUI\nLabel": "紧凑\n界面\n标签",
+  "Compare": "比较",
   "Compare Marked Files": "比较标记的文件",
   "Compare with a specific branch": "与指定分支比较。",
   "Complete": "完成",
