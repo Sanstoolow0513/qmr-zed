@@ -162,7 +162,7 @@ pub use workspace_settings::{
     WorkspaceSidebarSettings, WorkspaceTerminalSettings, closing_last_window_quits_app,
     observe_accessible_mode,
 };
-use zed_actions::{feedback::FileBugReport, theme::ToggleMode};
+use zed_actions::{auto_update::Check, feedback::FileBugReport, theme::ToggleMode};
 
 use crate::{dock::PanelSizeState, item::ItemBufferKind, notifications::NotificationId};
 use crate::{
@@ -9579,19 +9579,42 @@ fn notify_if_database_failed(window: WindowHandle<MultiWorkspace>, cx: &mut Asyn
         .update(cx, |multi_workspace, _, cx| {
             let workspace = multi_workspace.workspace().clone();
             workspace.update(cx, |workspace, cx| {
-                if (*db::ALL_FILE_DB_FAILED).load(std::sync::atomic::Ordering::Acquire) {
-                    struct DatabaseFailedNotification;
-
+                if let Some(failure) = db::file_db_failure() {
                     workspace.show_notification(
-                        NotificationId::unique::<DatabaseFailedNotification>(),
+                        NotificationId::unique::<db::FileDbFailure>(),
                         cx,
-                        |cx| {
+                        move |cx| {
                             cx.new(|cx| {
-                                MessageNotification::new("Failed to load the database file.", cx)
-                                    .primary_message("File an Issue")
-                                    .primary_icon(IconName::Plus)
-                                    .primary_on_click(|window, cx| {
-                                        window.dispatch_action(Box::new(FileBugReport), cx)
+                                let (message, action_label, action): (_, _, Box<dyn Action>) = match failure {
+                                    db::FileDbFailure::NewerVersion => (
+                                        "A newer version of QMR Zed changed the database.",
+                                        "Check for Updates",
+                                        Box::new(Check),
+                                    ),
+                                    db::FileDbFailure::Other => (
+                                        "Failed to load the database file.",
+                                        "File an Issue",
+                                        Box::new(FileBugReport),
+                                    ),
+                                };
+                                let message = i18n::static_text(message, cx);
+                                MessageNotification::new(message, cx)
+                                    .content_icon(IconName::Warning, Color::Error)
+                                    .button_style(ButtonStyle::Outlined)
+                                    .copy_text(message)
+                                    .show_suppress_button(false)
+                                    .primary_message(i18n::static_text(action_label, cx))
+                                    .primary_on_click(move |window, cx| {
+                                        window.dispatch_action(action.boxed_clone(), cx)
+                                    })
+                                    .when(failure == db::FileDbFailure::NewerVersion, |notification| {
+                                        notification.secondary_content(i18n::static_text(
+                                            "Update QMR Zed to restore your workspace. Until then, nothing is saved.",
+                                            cx,
+                                        ))
+                                    })
+                                    .when(failure == db::FileDbFailure::Other, |notification| {
+                                        notification.primary_icon(IconName::Plus)
                                     })
                             })
                         },
