@@ -130,7 +130,7 @@
         "terminal.ansi.bright_cyan": "#1691B3",
         "terminal.ansi.dim_cyan": "#0A5A70",
         "terminal.ansi.white": "#BDBDBA",
-        "terminal.ansi.bright_white": "#FFFFFF",
+        "terminal.ansi.bright_white": "#767571",
         "terminal.ansi.dim_white": "#D4D3CF",
         "link_text.hover": "#0A62C2",
         "version_control.added": "#05864F",
@@ -143,13 +143,13 @@
         "version_control.word_deleted": "#D11A3340",
         "version_control.conflict_marker.ours": "#05864F22",
         "version_control.conflict_marker.theirs": "#0A62C222",
-        "vim.normal.background": "#1084FE",
+        "vim.normal.background": "#0A62C2",
         "vim.insert.background": "#05864F",
         "vim.replace.background": "#D11A33",
         "vim.visual.background": "#7C3AED",
         "vim.visual_line.background": "#7C3AED",
         "vim.visual_block.background": "#7C3AED",
-        "vim.helix_normal.background": "#1084FE",
+        "vim.helix_normal.background": "#0A62C2",
         "vim.helix_select.background": "#7C3AED",
         "vim.yank.background": "#9A5B0040",
         "vim.helix_jump_label.foreground": "#D11A33",
@@ -240,9 +240,9 @@
             "selection": "#D11A3330"
           },
           {
-            "cursor": "#C2410C",
-            "background": "#C2410C",
-            "selection": "#C2410C30"
+            "cursor": "#A21C88",
+            "background": "#A21C88",
+            "selection": "#A21C8830"
           }
         ],
         "syntax": {
@@ -716,9 +716,9 @@
             "selection": "#FF5C6C38"
           },
           {
-            "cursor": "#FF8A3D",
-            "background": "#FF8A3D",
-            "selection": "#FF8A3D38"
+            "cursor": "#F78FD0",
+            "background": "#F78FD0",
+            "selection": "#F78FD038"
           }
         ],
         "syntax": {
