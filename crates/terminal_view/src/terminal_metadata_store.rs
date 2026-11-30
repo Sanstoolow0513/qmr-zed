@@ -274,6 +274,9 @@ impl TerminalMetadataStore {
                         )?(workspace_id.into())?;
                         let mut imported = Vec::with_capacity(pending.len());
                         for (cwd, title) in pending {
+                            // Legacy remote PTYs never recorded a cwd. A saved cwd in a
+                            // remote workspace therefore belongs to a shell on the client.
+                            let force_local = remote_connection.is_some() && cwd.is_some();
                             let row = TerminalMetadata {
                                 terminal_id: TerminalId::new(),
                                 title: "Terminal".into(),
@@ -282,7 +285,7 @@ impl TerminalMetadataStore {
                                 worktree_paths: worktree_paths.clone(),
                                 remote_connection: remote_connection.clone(),
                                 working_directory: cwd.map(Into::into),
-                                force_local: false,
+                                force_local,
                                 workspace_id: Some(workspace_id),
                             };
                             TerminalThreadMetadataDb::save_on(conn, &row)?;
@@ -865,7 +868,7 @@ mod tests {
             conn.exec("INSERT INTO items(item_id,workspace_id,pane_id,kind,position,active) VALUES
                 (10,1,1,'Terminal',0,1),(11,1,1,'Editor',1,0),
                 (13,1,1,'Terminal',2,0),(14,1,1,'Terminal',3,0),(15,1,1,'Terminal',4,0)")?()?;
-            conn.exec("INSERT INTO terminals(workspace_id,item_id,working_directory_path,custom_title) VALUES(1,10,'/project/sub dir','named shell'),(1,11,'/stale',NULL),(1,12,'/other',NULL),(2,10,'/remote','named shell'),(1,15,'','no directory')")?()?;
+            conn.exec("INSERT INTO terminals(workspace_id,item_id,working_directory_path,custom_title) VALUES(1,10,'/project/sub dir','named shell'),(1,11,'/stale',NULL),(1,12,'/other',NULL),(2,10,'/client/local','local shell'),(2,21,NULL,'remote shell'),(1,15,'','no directory')")?()?;
             let mut layout = conn.exec_bound::<(&str,&str)>("INSERT INTO kv_store(key,value) VALUES(?,?)")?;
             layout((r#""TerminalPanel"-"1""#, r#"{"items":{"Group":{"children":[{"Pane":{"children":[10,12,14],"active_item":12,"pinned_count":1}}],"flexes":[9]}}}"#))?;
             layout((r#""TerminalPanel"-"2""#, r#"{"items":[10,21],"active_item_id":10}"#))?;
@@ -924,6 +927,7 @@ mod tests {
             Some(Path::new("/project/sub dir"))
         );
         assert_eq!(named.worktree_paths, paths);
+        assert!(!named.force_local);
         let id = named.terminal_id;
         store.update(cx, |store, cx| store.delete(id, cx));
         cx.run_until_parked();
@@ -936,6 +940,40 @@ mod tests {
             .unwrap(),
             vec![2]
         );
+
+        let host = RemoteConnectionOptions::Ssh(remote::SshConnectionOptions {
+            host: "development-host".into(),
+            ..Default::default()
+        });
+        store
+            .update(cx, |store, cx| {
+                store.import_legacy_terminals(
+                    workspace::WorkspaceId::from_i64(2),
+                    paths.clone(),
+                    Some(host.clone()),
+                    cx,
+                )
+            })
+            .await
+            .unwrap();
+        let rows = db.list().unwrap();
+        let remote_workspace: Vec<_> = rows
+            .iter()
+            .filter(|row| row.remote_connection.as_ref() == Some(&host))
+            .collect();
+        assert_eq!(remote_workspace.len(), 2);
+        let local_shell = remote_workspace.iter().find(|row| row.force_local).unwrap();
+        assert_eq!(
+            local_shell.working_directory.as_deref(),
+            Some(Path::new("/client/local"))
+        );
+        assert_eq!(local_shell.custom_title.as_deref(), Some("local shell"));
+        let remote_shell = remote_workspace
+            .iter()
+            .find(|row| !row.force_local)
+            .unwrap();
+        assert!(remote_shell.working_directory.is_none());
+        assert_eq!(remote_shell.custom_title.as_deref(), Some("remote shell"));
     }
 
     #[gpui::test]

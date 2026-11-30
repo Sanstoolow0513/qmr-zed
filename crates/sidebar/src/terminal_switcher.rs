@@ -118,11 +118,11 @@ impl Render for TerminalSwitcher {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll_handle)
                     .children(self.entries.iter().enumerate().map(|(index, metadata)| {
-                        let project = project::ProjectGroupKey::from_worktree_paths(
+                        let key = project::ProjectGroupKey::from_worktree_paths(
                             &metadata.worktree_paths,
                             metadata.remote_connection.clone(),
-                        )
-                        .display_name(&std::collections::HashMap::new());
+                        );
+                        let project = super::terminal_group_name(&key, cx);
                         h_flex()
                             .id(("terminal", index))
                             .p_2()

@@ -19,6 +19,7 @@ use terminal::{
 use util::{
     command::new_std_command,
     get_default_system_shell, get_system_shell, maybe,
+    paths::PathStyle,
     rel_path::RelPath,
     shell::{Shell, ShellKind},
     shell_builder::ShellBuilder,
@@ -118,38 +119,28 @@ impl Project {
     ) -> Task<Result<Entity<Terminal>>> {
         let path = cwd.map(|p| Arc::from(&*p));
         let is_via_remote = !force_local && self.remote_client.is_some();
-
-        let mut settings_location = None;
-        if let Some(path) = path.as_ref()
-            && let Some((worktree, _)) = self.find_worktree(path, cx)
-        {
-            settings_location = Some(SettingsLocation {
+        let local_in_remote_project = force_local && self.remote_client.is_some();
+        // A client directory can have the same spelling as an unrelated remote worktree.
+        let project_path = path
+            .as_ref()
+            .filter(|_| !local_in_remote_project)
+            .and_then(|path| self.find_worktree(path, cx))
+            .map(|(worktree, path)| ProjectPath {
                 worktree_id: worktree.read(cx).id(),
-                path: RelPath::empty(),
+                path,
             });
-        }
+        let settings_location = project_path.as_ref().map(|path| SettingsLocation {
+            worktree_id: path.worktree_id,
+            path: RelPath::empty(),
+        });
         let settings = TerminalSettings::get(settings_location, cx).clone();
         // Activation scripts are typed into an interactive shell after it starts.
         let detect_venv = command_shell.is_none() && settings.detect_venv.as_option().is_some();
         let local_path = if is_via_remote { None } else { path.clone() };
 
-        // See create_terminal_task: scope the toolchain lookup to the
-        // worktree the terminal is opened in, not the active editor's
-        // worktree or other visible worktrees.
-        let project_path_contexts: Vec<ProjectPath> = path
-            .as_ref()
-            .and_then(|p| self.find_worktree(p, cx))
-            .map(|(worktree, relative_path)| ProjectPath {
-                worktree_id: worktree.read(cx).id(),
-                path: relative_path,
-            })
-            .into_iter()
-            .collect();
-        let toolchains = project_path_contexts
-            .into_iter()
+        let toolchain = project_path
             .filter(|_| detect_venv)
-            .map(|p| self.active_toolchain(p, LanguageName::new_static("Python"), cx))
-            .collect::<Vec<_>>();
+            .map(|path| self.active_toolchain(path, LanguageName::new_static("Python"), cx));
         let remote_client = if force_local {
             None
         } else {
@@ -180,7 +171,11 @@ impl Project {
             None => get_system_shell(),
         };
 
-        let path_style = self.path_style(cx);
+        let path_style = if local_in_remote_project {
+            PathStyle::local()
+        } else {
+            self.path_style(cx)
+        };
 
         // Prepare a task for resolving the environment
         let env_task =
@@ -208,20 +203,16 @@ impl Project {
             env.extend(settings.env);
 
             let activation_script = maybe!(async {
-                for toolchain in toolchains {
-                    let Some(toolchain) = toolchain.await else {
-                        continue;
-                    };
-                    let language = lang_registry
-                        .language_for_name(&toolchain.language_name.0)
-                        .await
-                        .ok();
-                    let lister = language?.toolchain_lister()?;
-                    let future =
-                        cx.update(|cx| lister.activation_script(&toolchain, shell_kind, cx));
-                    return Some(future.await);
-                }
-                None
+                let toolchain = toolchain?.await?;
+                let language = lang_registry
+                    .language_for_name(&toolchain.language_name.0)
+                    .await
+                    .ok()?;
+                let lister = language.toolchain_lister()?;
+                Some(
+                    cx.update(|cx| lister.activation_script(&toolchain, shell_kind, cx))
+                        .await,
+                )
             })
             .await
             .unwrap_or_default();
@@ -467,14 +458,13 @@ pub fn shell_to_proto(shell: Shell) -> proto::Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::TestAppContext;
+    use gpui::{TestAppContext, UpdateGlobal as _};
     use settings::SettingsStore;
 
-    #[gpui::test]
-    async fn command_terminal_uses_the_remote_host_shell(
+    async fn project_on_mock_host(
         cx: &mut TestAppContext,
         server: &mut TestAppContext,
-    ) {
+    ) -> Entity<Project> {
         cx.update(|cx| {
             release_channel::init(semver::Version::new(0, 0, 0), cx);
             let settings = SettingsStore::test(cx);
@@ -489,10 +479,10 @@ mod tests {
         });
         drop(guard);
         let client = RemoteClient::connect_mock(options, cx).await;
-        let project = cx.update(|cx| {
+        cx.update(|cx| {
             let local = local.read(cx);
             Project::remote(
-                client.clone(),
+                client,
                 local.client(),
                 node_runtime::NodeRuntime::unavailable(),
                 local.user_store(),
@@ -501,7 +491,15 @@ mod tests {
                 false,
                 cx,
             )
-        });
+        })
+    }
+
+    #[gpui::test]
+    async fn command_terminal_uses_the_remote_host_shell(
+        cx: &mut TestAppContext,
+        server: &mut TestAppContext,
+    ) {
+        let project = project_on_mock_host(cx, server).await;
         project.read_with(cx, |project, cx| {
             let command = "printf '%s' 'two words' | cat";
             let (program, args) = project.host_shell_command(command.into(), cx).unwrap();
@@ -513,7 +511,7 @@ mod tests {
                 },
                 HashMap::from_iter([("PROJECT_ENV".into(), "value".into())]),
                 Some(Arc::from(Path::new("/remote/project"))),
-                client,
+                project.remote_client.clone().unwrap(),
                 cx,
             )
             .unwrap();
@@ -522,5 +520,54 @@ mod tests {
             assert_eq!(args, ["sh", "-c", command]);
             assert_eq!(env.get("PROJECT_ENV").map(String::as_str), Some("value"));
         });
+    }
+
+    #[gpui::test]
+    async fn local_shell_in_a_remote_project_starts_in_the_client_directory(
+        cx: &mut TestAppContext,
+        server: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let project = project_on_mock_host(cx, server).await;
+        let (program, args) = if cfg!(windows) {
+            (
+                "cmd.exe",
+                vec![
+                    "/d",
+                    "/c",
+                    r"if exist src\terminals.rs echo client-directory",
+                ],
+            )
+        } else {
+            (
+                "/bin/sh",
+                vec!["-c", "test -f src/terminals.rs && echo client-directory"],
+            )
+        };
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.terminal.get_or_insert_default().project.shell =
+                        Some(settings::Shell::WithArguments {
+                            program: program.into(),
+                            args: args.into_iter().map(str::to_owned).collect(),
+                            title_override: None,
+                        });
+                })
+            })
+        });
+        let terminal = project
+            .update(cx, |project, cx| {
+                project.create_shell_at(Some(PathBuf::from(env!("CARGO_MANIFEST_DIR"))), true, cx)
+            })
+            .await
+            .unwrap();
+        cx.condition(&terminal, |terminal, _| {
+            !terminal.has_active_pty_resources()
+        })
+        .await;
+        assert!(terminal.read_with(cx, |terminal, _| {
+            terminal.get_content().contains("client-directory")
+        }));
     }
 }

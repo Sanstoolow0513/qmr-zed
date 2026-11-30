@@ -1432,6 +1432,15 @@ impl MultiWorkspace {
     fn serialize_now(&mut self, cx: &mut Context<Self>) -> impl Future<Output = ()> + use<> {
         let state = MultiWorkspaceState {
             active_workspace_id: self.workspace().read(cx).database_id(),
+            ungrouped_workspace_ids: self
+                .workspaces()
+                .filter_map(|workspace| {
+                    let workspace = workspace.read(cx);
+                    workspace
+                        .database_id()
+                        .filter(|_| workspace.has_ungrouped_sessions(cx))
+                })
+                .collect(),
             project_groups: self
                 .project_groups
                 .iter()
@@ -1914,19 +1923,11 @@ impl MultiWorkspace {
         cx: &mut Context<Self>,
     ) -> Task<Result<Entity<Workspace>>> {
         if self.multi_workspace_enabled(cx) {
-            let empty_workspace = if self
+            let empty_workspace = self
                 .workspace()
                 .read(cx)
-                .project()
-                .read(cx)
-                .visible_worktrees(cx)
-                .next()
-                .is_none()
-            {
-                Some(self.workspace().clone())
-            } else {
-                None
-            };
+                .is_replaceable_on_project_open(cx)
+                .then(|| self.workspace().clone());
 
             cx.spawn_in(window, async move |this, cx| {
                 if let Some(empty_workspace) = empty_workspace.as_ref() {
@@ -1957,7 +1958,9 @@ impl MultiWorkspace {
                     && empty_workspace != new_workspace
                 {
                     this.update(cx, |this, cx| {
-                        if this.is_workspace_retained(&empty_workspace) {
+                        if this.is_workspace_retained(&empty_workspace)
+                            && empty_workspace.read(cx).is_replaceable_on_project_open(cx)
+                        {
                             this.detach_workspace(&empty_workspace, cx);
                         }
                     })?;

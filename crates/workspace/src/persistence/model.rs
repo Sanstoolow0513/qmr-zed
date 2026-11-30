@@ -106,6 +106,8 @@ impl From<SerializedProjectGroup> for ProjectGroupKey {
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct MultiWorkspaceState {
     pub active_workspace_id: Option<WorkspaceId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ungrouped_workspace_ids: Vec<WorkspaceId>,
     pub sidebar_open: bool,
     #[serde(alias = "project_group_keys")]
     pub project_groups: Vec<SerializedProjectGroup>,

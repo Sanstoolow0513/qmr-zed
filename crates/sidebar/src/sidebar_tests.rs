@@ -3,6 +3,91 @@ use gpui::TestAppContext;
 use util::path;
 
 #[gpui::test]
+async fn opening_a_project_keeps_ungrouped_shells_in_the_same_window(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let app = cx.update(workspace::AppState::test);
+    cx.update(|cx| {
+        project::DisableAiSettings::register(cx);
+        editor::init(cx);
+        terminal_view::workspace_terminal_panel::init(cx);
+    });
+    let folder = std::path::PathBuf::from(path!("/project"));
+    app.fs
+        .as_fake()
+        .insert_tree(&folder, serde_json::json!({}))
+        .await;
+    let project = project::Project::test(app.fs.clone(), [], cx).await;
+    let (multi, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let scratch = multi.read_with(cx, |multi, _| multi.workspace().clone());
+    let panel = scratch.update_in(cx, |workspace, window, cx| {
+        let panel = cx.new(|cx| WorkspaceTerminalPanel::new(workspace, window, cx));
+        workspace.add_panel(panel.clone(), window, cx);
+        panel.update(cx, |panel, cx| {
+            panel.new_terminal(Some(workspace), window, cx)
+        });
+        panel
+    });
+    cx.condition(&panel, |panel, _| panel.active_terminal_id().is_some())
+        .await;
+    let (id, view) = panel.read_with(cx, |panel, _| {
+        (
+            panel.active_terminal_id().unwrap(),
+            panel.visible_terminal_view().unwrap().clone(),
+        )
+    });
+    let sidebar = cx.new_window_entity(|window, cx| Sidebar::new(multi.clone(), window, cx));
+    multi.update(cx, |multi, cx| multi.register_sidebar(sidebar.clone(), cx));
+    let named = multi
+        .update_in(cx, |multi, window, cx| {
+            multi.open_project(vec![folder.clone()], OpenMode::Activate, window, cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    multi.read_with(cx, |multi, _| {
+        assert_eq!(multi.workspace(), &named);
+        assert!(multi.workspaces().any(|workspace| workspace == &scratch));
+    });
+    sidebar.update_in(cx, |sidebar, window, cx| {
+        let index = sidebar
+            .entries
+            .iter()
+            .position(|entry| {
+                matches!(
+                    entry, Entry::Project { title, .. } if title == "Ungrouped"
+                )
+            })
+            .unwrap();
+        assert!(
+            matches!(&sidebar.entries[index + 1], Entry::Terminal(terminal)
+            if terminal.metadata.terminal_id == id && terminal.workspace.as_ref() == Some(&scratch))
+        );
+        sidebar.activate_entry(index + 1, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        multi.read_with(cx, |multi, _| multi.workspace().clone()),
+        scratch
+    );
+    panel.read_with(cx, |panel, cx| {
+        assert_eq!(panel.visible_terminal_view(), Some(&view));
+        assert!(view.read(cx).terminal().read(cx).has_active_pty_resources());
+    });
+    scratch.update_in(cx, |workspace, window, cx| {
+        workspace.add_folder_to_project(&workspace::AddFolderToProject, window, cx)
+    });
+    cx.run_until_parked();
+    cx.simulate_path_prompt_response(|_| Some(vec![folder]));
+    cx.run_until_parked();
+    multi.read_with(cx, |multi, cx| {
+        assert_eq!(multi.workspace(), &named);
+        assert!(scratch.read(cx).root_paths(cx).is_empty());
+        assert_eq!(panel.read(cx).visible_terminal_view(), Some(&view));
+    });
+}
+
+#[gpui::test]
 async fn folderless_terminals_follow_their_owner_across_project_switches(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     cx.update(|cx| {

@@ -6956,6 +6956,94 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn ungrouped_terminal_restores_beside_the_active_project(cx: &mut TestAppContext) {
+        use terminal_view::workspace_terminal_panel::WorkspaceTerminalPanel;
+        use workspace::OpenMode;
+
+        cx.executor().allow_parking();
+        let app = init_test(cx);
+        let folder = PathBuf::from(path!("/project"));
+        app.fs.as_fake().insert_tree(&folder, json!({})).await;
+        let opened = cx
+            .update(|cx| {
+                Workspace::new_local(
+                    vec![],
+                    app.clone(),
+                    None,
+                    None,
+                    None,
+                    OpenMode::Activate,
+                    cx,
+                )
+            })
+            .await
+            .unwrap();
+        let window = opened.window;
+        let scratch = opened.workspace;
+        cx.run_until_parked();
+        let panel = window
+            .update(cx, |_, window, cx| {
+                scratch.update(cx, |workspace, cx| {
+                    let panel = workspace.panel::<WorkspaceTerminalPanel>(cx).unwrap();
+                    panel.update(cx, |panel, cx| {
+                        panel.new_terminal(Some(workspace), window, cx)
+                    });
+                    panel
+                })
+            })
+            .unwrap();
+        cx.condition(&panel, |panel, _| panel.active_terminal_id().is_some())
+            .await;
+        let terminal_id = panel.read_with(cx, |panel, _| panel.active_terminal_id().unwrap());
+        let scratch_id = scratch.read_with(cx, |workspace, _| workspace.database_id().unwrap());
+        let project = window
+            .update(cx, |multi, window, cx| {
+                multi.open_project(vec![folder], OpenMode::Activate, window, cx)
+            })
+            .unwrap()
+            .await
+            .unwrap();
+        let project_id = project.read_with(cx, |workspace, _| workspace.database_id().unwrap());
+        flush_workspace_serialization(&window, cx).await;
+        let session = cx.read(|cx| app.session.read(cx).id().to_owned());
+        let db = cx.update(|cx| workspace::WorkspaceDb::global(cx));
+        let locations =
+            workspace::last_session_workspace_locations(&db, &session, None, app.fs.as_ref())
+                .await
+                .unwrap();
+        let saved = cx
+            .read(|cx| workspace::read_serialized_multi_workspaces(locations, cx))
+            .pop()
+            .unwrap();
+        assert_eq!(saved.active_workspace.workspace_id, project_id);
+        assert_eq!(saved.state.ungrouped_workspace_ids, [scratch_id]);
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        drop((panel, scratch, project));
+        cx.run_until_parked();
+
+        let restored = workspace::restore_multiworkspace(saved, app, &mut cx.to_async())
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        let panel = restored
+            .read_with(cx, |multi, cx| {
+                assert_eq!(multi.database_id(cx), Some(project_id));
+                let owner = multi
+                    .workspaces()
+                    .find(|ws| ws.read(cx).database_id() == Some(scratch_id))
+                    .unwrap();
+                owner.read(cx).panel::<WorkspaceTerminalPanel>(cx).unwrap()
+            })
+            .unwrap();
+        cx.condition(&panel, |panel, _| {
+            panel.active_terminal_id() == Some(terminal_id)
+        })
+        .await;
+    }
+
+    #[gpui::test]
     async fn test_multi_workspace_session_restore(cx: &mut TestAppContext) {
         use collections::HashMap;
         use session::Session;

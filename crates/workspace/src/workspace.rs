@@ -3960,6 +3960,23 @@ impl Workspace {
         })
     }
 
+    fn is_replaceable_on_project_open(&self, cx: &App) -> bool {
+        self.project.read(cx).visible_worktrees(cx).next().is_none() && !self.has_panel_sessions(cx)
+    }
+
+    fn has_panel_sessions(&self, cx: &App) -> bool {
+        self.all_docks()
+            .iter()
+            .any(|dock| dock.read(cx).keeps_workspace_open(cx))
+    }
+
+    fn has_ungrouped_sessions(&self, cx: &App) -> bool {
+        let project = self.project.read(cx);
+        project.is_local()
+            && project.visible_worktrees(cx).next().is_none()
+            && self.has_panel_sessions(cx)
+    }
+
     pub fn open_workspace_for_paths(
         &mut self,
         // replace_current_window: bool,
@@ -3973,7 +3990,8 @@ impl Workspace {
         let has_worktree = self.project.read(cx).worktrees(cx).next().is_some();
         let has_dirty_items = self.items(cx).any(|item| item.is_dirty(cx));
 
-        let workspace_is_empty = !is_remote && !has_worktree && !has_dirty_items;
+        let workspace_is_empty =
+            !is_remote && !has_worktree && !has_dirty_items && !self.has_panel_sessions(cx);
         if workspace_is_empty {
             open_mode = OpenMode::Activate;
         }
@@ -4244,6 +4262,20 @@ impl Workspace {
         );
         cx.spawn_in(window, async move |this, cx| {
             if let Some(paths) = paths.await.log_err().flatten() {
+                let ungrouped_window = this.read_with(cx, |workspace, cx| {
+                    workspace
+                        .multi_workspace()
+                        .filter(|_| workspace.has_ungrouped_sessions(cx))
+                        .and_then(WeakEntity::upgrade)
+                })?;
+                if let Some(multi_workspace) = ungrouped_window {
+                    multi_workspace
+                        .update_in(cx, |multi_workspace, window, cx| {
+                            multi_workspace.open_project(paths, OpenMode::Activate, window, cx)
+                        })?
+                        .await?;
+                    return anyhow::Ok(());
+                }
                 let results = this
                     .update_in(cx, |this, window, cx| {
                         this.open_paths(
@@ -7970,7 +8002,9 @@ impl Workspace {
 
                     if let Some(active_pane) = active_pane {
                         workspace.set_active_pane(&active_pane, window, cx);
-                        cx.focus_self(window);
+                        if workspace.owns_window_chrome() {
+                            cx.focus_self(window);
+                        }
                     } else {
                         workspace.set_active_pane(&workspace.center.first_pane(), window, cx);
                     }
@@ -10427,9 +10461,26 @@ pub async fn apply_restored_multiworkspace_state(
     let MultiWorkspaceState {
         sidebar_open,
         project_groups,
+        ungrouped_workspace_ids,
         sidebar_state,
         ..
     } = state;
+
+    for &id in ungrouped_workspace_ids {
+        let restore = window_handle.update(cx, |multi_workspace, _, cx| {
+            if multi_workspace
+                .workspaces()
+                .any(|workspace| workspace.read(cx).database_id() == Some(id))
+            {
+                return None;
+            }
+            let app_state = multi_workspace.workspace().read(cx).app_state().clone();
+            Some(open_workspace_by_id(id, app_state, Some(window_handle), cx))
+        });
+        if let Some(task) = restore.log_err().flatten() {
+            task.await.log_err();
+        }
+    }
 
     if !project_groups.is_empty() {
         // Resolve linked worktree paths to their main repo paths so

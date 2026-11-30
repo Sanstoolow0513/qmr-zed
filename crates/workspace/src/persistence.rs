@@ -348,9 +348,17 @@ pub fn read_serialized_multi_workspaces(
         .into_iter()
         .filter_map(|group| {
             let window_id = group.first().and_then(|sw| sw.window_id);
-            let state = window_id
+            let mut state = window_id
                 .map(|wid| read_multi_workspace_state(wid, cx))
                 .unwrap_or_default();
+            // Window and workspace IDs can be reused. Restore only owners in this session.
+            state.ungrouped_workspace_ids.retain(|id| {
+                group.iter().any(|workspace| {
+                    workspace.workspace_id == *id
+                        && workspace.paths.is_empty()
+                        && workspace.location == SerializedWorkspaceLocation::Local
+                })
+            });
             let active_workspace = state
                 .active_workspace_id
                 .and_then(|id| group.iter().position(|ws| ws.workspace_id == id))
@@ -4235,6 +4243,7 @@ mod tests {
             window_10,
             MultiWorkspaceState {
                 active_workspace_id: Some(WorkspaceId(2)),
+                ungrouped_workspace_ids: vec![WorkspaceId(5), WorkspaceId(3), WorkspaceId(2)],
                 project_groups: vec![],
                 sidebar_open: true,
                 sidebar_state: None,
@@ -4247,6 +4256,7 @@ mod tests {
             window_20,
             MultiWorkspaceState {
                 active_workspace_id: Some(WorkspaceId(3)),
+                ungrouped_workspace_ids: vec![],
                 project_groups: vec![],
                 sidebar_open: false,
                 sidebar_state: None,
@@ -4254,8 +4264,14 @@ mod tests {
         )
         .await;
 
-        // Build session workspaces: two in window 10, one in window 20, one with no window.
+        // Window 10 also has a folderless workspace with terminal sessions.
         let session_workspaces = vec![
+            SessionWorkspace {
+                workspace_id: WorkspaceId(5),
+                location: SerializedWorkspaceLocation::Local,
+                paths: PathList::default(),
+                window_id: Some(window_10),
+            },
             SessionWorkspace {
                 workspace_id: WorkspaceId(1),
                 location: SerializedWorkspaceLocation::Local,
@@ -4292,6 +4308,7 @@ mod tests {
         assert_eq!(group_10.active_workspace.workspace_id, WorkspaceId(2));
         assert_eq!(group_10.state.active_workspace_id, Some(WorkspaceId(2)));
         assert_eq!(group_10.state.sidebar_open, true);
+        assert_eq!(group_10.state.ungrouped_workspace_ids, [WorkspaceId(5)]);
 
         // Window 20: active_workspace_id = 3 picks workspace 3 (paths /c), sidebar closed.
         let group_20 = &results[1];

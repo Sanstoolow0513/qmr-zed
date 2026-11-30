@@ -60,6 +60,14 @@ struct SidebarTerminal {
     notified: bool,
 }
 
+fn terminal_group_name(key: &ProjectGroupKey, cx: &App) -> SharedString {
+    if key.path_list().is_empty() {
+        i18n::text("Ungrouped", cx)
+    } else {
+        key.display_name(&HashMap::new())
+    }
+}
+
 impl Entry {
     fn key(&self) -> &ProjectGroupKey {
         match self {
@@ -226,7 +234,7 @@ impl Sidebar {
         let mut seen = HashSet::new();
         let mut observed = HashSet::new();
         for group in groups {
-            let title = group.key.display_name(&HashMap::new());
+            let title = terminal_group_name(&group.key, cx);
             let mut terminals = self.group_terminals(&group, &store, &mut observed, cx);
             terminals.retain(|terminal| seen.insert(terminal.metadata.terminal_id));
             terminals.sort_by_key(|terminal| std::cmp::Reverse(terminal.metadata.created_at));
@@ -249,6 +257,7 @@ impl Sidebar {
                 .read(cx)
                 .last_active_workspace_for_group(&group.key, cx)
                 .or_else(|| group.workspaces.first().cloned())
+                .filter(|_| !group.key.path_list().is_empty())
                 .and_then(|workspace| {
                     let project = workspace.read(cx).project().read(cx);
                     let repository = project.active_repository(cx).or_else(|| {
@@ -854,7 +863,7 @@ impl Sidebar {
                             .render(window, cx)
                             .height(px(24.0).into()),
                     )
-                    .child(
+                    .children((!key.path_list().is_empty()).then(|| {
                         PopoverMenu::new(("project-menu", index))
                             .menu({
                                 let multi_workspace = self.multi_workspace.clone();
@@ -917,8 +926,8 @@ impl Sidebar {
                                     .width(px(24.0))
                                     .render(window, cx)
                                     .height(px(24.0).into()),
-                            ),
-                    )
+                            )
+                    }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.selection = Some(index);
                         this.open_group(key.clone(), false, window, cx);

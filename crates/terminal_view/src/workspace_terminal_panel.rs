@@ -1574,6 +1574,24 @@ impl Panel for WorkspaceTerminalPanel {
     fn expands_into_empty_center(&self) -> bool {
         true
     }
+    fn keeps_workspace_open(&self, cx: &App) -> bool {
+        if !self.terminals.is_empty() || !self.pending_terminal_spawns.is_empty() {
+            return true;
+        }
+        let Some(workspace_id) = self.workspace_id else {
+            return false;
+        };
+        let project = self.project.read(cx);
+        TerminalMetadataStore::try_global(cx).is_some_and(|store| {
+            store
+                .read(cx)
+                .entries_for_path(
+                    project.worktree_paths(cx).folder_path_list(),
+                    project.remote_connection_options(cx).as_ref(),
+                )
+                .any(|terminal| terminal.workspace_id == Some(workspace_id))
+        })
+    }
     fn has_flexible_size(&self, _: &Window, cx: &App) -> bool {
         WorkspaceTerminalSettings::get_global(cx).flexible
     }
