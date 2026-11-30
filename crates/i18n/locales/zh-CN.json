@@ -850,6 +850,7 @@
   "Failed to load SVG image": "无法加载 SVG 图像",
   "Failed to load extensions. Showing installed extensions only.": "无法加载扩展，仅显示已安装的扩展。",
   "Failed to load mermaid diagram": "无法加载 Mermaid 图表",
+  "Failed to open the repository": "无法打开仓库",
   "Failed to spawn terminal": "无法启动终端",
   "Fallback": "备用",
   "Fallback Branch Name": "备用分支名称",

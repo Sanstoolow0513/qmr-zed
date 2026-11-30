@@ -850,6 +850,7 @@
   "Failed to load SVG image": "Failed to load SVG image",
   "Failed to load extensions. Showing installed extensions only.": "Failed to load extensions. Showing installed extensions only.",
   "Failed to load mermaid diagram": "Failed to load mermaid diagram",
+  "Failed to open the repository": "Failed to open the repository",
   "Failed to spawn terminal": "Failed to spawn terminal",
   "Fallback": "Fallback",
   "Fallback Branch Name": "Fallback Branch Name",

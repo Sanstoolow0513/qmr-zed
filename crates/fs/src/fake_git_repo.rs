@@ -14,7 +14,7 @@ use git::{
     repository::{
         AskPassDelegate, Branch, CommitData, CommitDataReader, CommitDetails, CommitOptions,
         CreateWorktreeTarget, FetchOptions, FileHistoryChangedFileSets, GRAPH_CHUNK_SIZE,
-        GitRepository, GitRepositoryCheckpoint, InitialGraphCommitData, LogOrder, LogSource,
+        GitAccess, GitRepository, GitRepositoryCheckpoint, InitialGraphCommitData, LogOrder, LogSource,
         PushOptions, RefEdit, Remote, RepoPath, ResetMode, SearchCommitArgs, Worktree,
         commit_hash_search_query,
     },
@@ -76,6 +76,7 @@ pub struct FakeGitRepositoryState {
     pub simulated_index_write_error_message: Option<String>,
     pub simulated_create_worktree_error: Option<String>,
     pub simulated_graph_error: Option<String>,
+    pub access: GitAccess,
     /// Revisions that fail any `load_revisions` call that includes them.
     pub simulated_unreadable_revisions: HashSet<String>,
     /// The revisions passed to each `load_revisions` call.
@@ -106,6 +107,7 @@ impl FakeGitRepositoryState {
             simulated_index_write_error_message: Default::default(),
             simulated_create_worktree_error: Default::default(),
             simulated_graph_error: None,
+            access: GitAccess::Yes,
             simulated_unreadable_revisions: HashSet::default(),
             load_revisions_calls: Vec::new(),
             branches_requiring_force_delete: Default::default(),
@@ -706,6 +708,10 @@ impl GitRepository for FakeGitRepository {
 
     fn stash_entries(&self) -> BoxFuture<'static, Result<git::stash::GitStash>> {
         self.with_state_async(false, |state| Ok(state.stash_entries.clone()))
+    }
+
+    fn check_access(&self) -> BoxFuture<'_, Result<GitAccess>> {
+        self.with_state_async(false, |state| Ok(state.access))
     }
 
     fn branches(&self) -> BoxFuture<'_, Result<git::repository::BranchesScanResult>> {
