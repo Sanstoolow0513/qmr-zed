@@ -1786,6 +1786,7 @@ impl MultiWorkspace {
                 .map(|group| group.key.clone())
         });
 
+        let db = crate::persistence::WorkspaceDb::global(cx);
         cx.spawn_in(window, async move |this, cx| {
             // Consent phase: run the standard close lifecycle for every
             // workspace being removed. Prompts only; no state changes.
@@ -1801,9 +1802,34 @@ impl MultiWorkspace {
                 }
             }
 
+            let same_group_replacement = |this: &Self, cx: &App| {
+                this.held
+                    .iter()
+                    .filter(|held| held.pinned && !workspaces.contains(&held.workspace))
+                    .map(|held| held.workspace.clone())
+                    .find(|workspace| workspace.read(cx).project_group_key(cx) == group_key)
+            };
+            let neighbor_replacement = |this: &Self, cx: &App| {
+                neighbor_keys
+                    .iter()
+                    .find_map(|key| this.live_member_for_group(key, &workspaces, cx))
+            };
+
+            // The terminal panel captures its owner's database ID at creation.
+            let needs_scratch = this.read_with(cx, |this, cx| {
+                workspaces.contains(this.workspace())
+                    && same_group_replacement(this, cx).is_none()
+                    && neighbor_replacement(this, cx).is_none()
+            })?;
+            let mut scratch_workspace_id = if needs_scratch {
+                db.next_id().await.log_err()
+            } else {
+                None
+            };
+
             // Edit phase: one synchronous update. Delete the rows, then pick
             // the replacement from the rows that actually remain.
-            let (removed_any, reopen_key) = this.update_in(cx, |this, window, cx| {
+            let edit_result = this.update_in(cx, |this, window, cx| {
                 let mut removed_any = false;
                 let displayed_workspace = this.workspace().clone();
 
@@ -1835,14 +1861,7 @@ impl MultiWorkspace {
 
                 let mut reopen_key = None;
                 if workspaces.contains(&displayed_workspace) {
-                    let doomed = std::slice::from_ref(&displayed_workspace);
-
-                    let same_group = this
-                        .held
-                        .iter()
-                        .filter(|held| held.pinned && held.workspace != displayed_workspace)
-                        .map(|held| held.workspace.clone())
-                        .find(|workspace| workspace.read(cx).project_group_key(cx) == group_key);
+                    let same_group = same_group_replacement(this, cx);
                     if intent == RemovalIntent::KeepProject
                         && same_group.is_none()
                         && group_key.host().is_none()
@@ -1852,11 +1871,7 @@ impl MultiWorkspace {
                     }
 
                     let replacement = same_group
-                        .or_else(|| {
-                            neighbor_keys
-                                .iter()
-                                .find_map(|key| this.live_member_for_group(key, doomed, cx))
-                        })
+                        .or_else(|| neighbor_replacement(this, cx))
                         .unwrap_or_else(|| {
                             if reopen_key.is_none() {
                                 reopen_key = adjacent_key.clone().filter(|key| {
@@ -1874,7 +1889,10 @@ impl MultiWorkspace {
                                 project::LocalProjectFlags::default(),
                                 cx,
                             );
-                            cx.new(|cx| Workspace::new(None, project, app_state, window, cx))
+                            let workspace_id = scratch_workspace_id.take();
+                            cx.new(|cx| {
+                                Workspace::new(workspace_id, project, app_state, window, cx)
+                            })
                         });
 
                     this.activate(replacement, None, window, cx);
@@ -1894,7 +1912,11 @@ impl MultiWorkspace {
                 }
 
                 (removed_any, reopen_key)
-            })?;
+            });
+            if let Some(unused_id) = scratch_workspace_id {
+                db.delete_workspace_by_id(unused_id).await.log_err();
+            }
+            let (removed_any, reopen_key) = edit_result?;
 
             if let Some(key) = reopen_key {
                 this.update_in(cx, |this, window, cx| {

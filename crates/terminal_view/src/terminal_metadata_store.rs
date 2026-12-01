@@ -655,6 +655,30 @@ impl Domain for TerminalThreadMetadataDb {
         ALTER TABLE pending_sidebar_terminals_with_owner RENAME TO pending_sidebar_terminals;
         UPDATE sidebar_terminal_threads SET working_directory = NULL WHERE working_directory = '';
     "#,
+        // WorkspaceDb has reserved the IDs of surviving rows. Older saves can still
+        // reference deleted owners that were above that sequence.
+        r#"
+        WITH window_states(state) AS (
+            SELECT CASE WHEN json_valid(value) THEN value ELSE '{}' END FROM scoped_kv_store
+            WHERE namespace = 'multi_workspace_state'
+        ), saved_workspace_ids(id) AS (
+            SELECT workspace_id FROM sidebar_terminal_threads
+            UNION ALL
+            SELECT CAST(key AS INTEGER) FROM scoped_kv_store
+            WHERE namespace IN ('workspace_terminal', 'agent_panel')
+                AND CAST(CAST(key AS INTEGER) AS TEXT) = key
+            UNION ALL
+            SELECT json_extract(state, '$.active_workspace_id') FROM window_states
+            UNION ALL
+            SELECT entry.atom FROM window_states
+            JOIN json_each(state, '$.ungrouped_workspace_ids') AS entry
+            WHERE typeof(entry.key) = 'integer'
+        )
+        UPDATE sqlite_sequence SET seq = MAX(seq, COALESCE((
+            SELECT MAX(id) FROM saved_workspace_ids WHERE typeof(id) = 'integer'
+        ), 0))
+        WHERE name = 'workspaces';
+    "#,
     ];
 }
 
@@ -999,8 +1023,8 @@ mod tests {
 
             TerminalThreadMetadataDb::migrate(conn)?;
             conn.exec("DELETE FROM workspaces WHERE workspace_id = 2")?()?;
-            let reused = conn.select::<i64>("INSERT INTO workspaces DEFAULT VALUES RETURNING workspace_id")?()?;
-            assert_eq!(reused, vec![2]);
+            let allocated = conn.select::<i64>("INSERT INTO workspaces DEFAULT VALUES RETURNING workspace_id")?()?;
+            assert_eq!(allocated, vec![3]);
             let pending = conn.select::<(i64, String)>(
                 "SELECT workspace_id, custom_title FROM pending_sidebar_terminals",
             )?()?;
@@ -1009,6 +1033,85 @@ mod tests {
             assert_eq!(directories, vec![None]);
             anyhow::Ok(())
         }).await.unwrap();
+    }
+
+    #[gpui::test]
+    async fn retired_workspace_ids_are_not_reused_after_upgrade(cx: &mut TestAppContext) {
+        use db::kvp::KeyValueStore;
+        use workspace::WorkspaceDb;
+
+        struct LegacyWorkspaces;
+        impl Domain for LegacyWorkspaces {
+            const NAME: &str = WorkspaceDb::NAME;
+            const MIGRATIONS: &[&str] = WorkspaceDb::MIGRATIONS
+                .split_at(WorkspaceDb::MIGRATIONS.len() - 1)
+                .0;
+        }
+
+        struct LegacySidebar;
+        impl Domain for LegacySidebar {
+            const NAME: &str = TerminalThreadMetadataDb::NAME;
+            const MIGRATIONS: &[&str] = TerminalThreadMetadataDb::MIGRATIONS
+                .split_at(TerminalThreadMetadataDb::MIGRATIONS.len() - 1)
+                .0;
+        }
+
+        type LegacyDb = (
+            LegacyWorkspaces,
+            crate::persistence::TerminalDb,
+            KeyValueStore,
+            LegacySidebar,
+        );
+        type UpgradedDb = (
+            WorkspaceDb,
+            crate::persistence::TerminalDb,
+            KeyValueStore,
+            TerminalThreadMetadataDb,
+        );
+
+        for legacy_reference in [
+            "INSERT INTO sidebar_terminal_threads(terminal_id, title, created_at, workspace_id)
+                VALUES('old-shell', 'old shell', '2026-01-01T00:00:00Z', 7)",
+            r#"INSERT INTO scoped_kv_store VALUES('workspace_terminal', '7', '{}')"#,
+            r#"INSERT INTO scoped_kv_store VALUES('agent_panel', '7', '{}')"#,
+            r#"INSERT INTO scoped_kv_store VALUES('multi_workspace_state', '2', '{"active_workspace_id":7}')"#,
+            r#"INSERT INTO scoped_kv_store VALUES('multi_workspace_state', '2', '{"ungrouped_workspace_ids":[7]}')"#,
+        ] {
+            let name = uuid::Uuid::new_v4().to_string();
+            let legacy = db::open_test_db::<LegacyDb>(&name).await;
+            legacy
+                .write(move |conn| {
+                    conn.exec(
+                        "INSERT INTO workspaces(workspace_id, identity_paths, native_window_state)
+                    VALUES(1,'project identity',X'CAFE'),(7,NULL,NULL)",
+                    )?()?;
+                    conn.exec("INSERT INTO panes(pane_id, workspace_id, active) VALUES(1,1,1)")?()?;
+                    conn.exec(
+                        "INSERT INTO scoped_kv_store VALUES('multi_workspace_state', '1', '{')",
+                    )?()?;
+                    conn.exec(legacy_reference)?()?;
+                    conn.exec("DELETE FROM workspaces WHERE workspace_id = 7")?()?;
+                    anyhow::Ok(())
+                })
+                .await
+                .unwrap();
+
+            let db = db::open_test_db::<UpgradedDb>(&name).await;
+            assert_eq!(
+                db.select_row::<(String, Vec<u8>)>(
+                    "SELECT identity_paths, native_window_state FROM workspaces JOIN panes USING(workspace_id)",
+                ).unwrap()().unwrap(),
+                Some(("project identity".into(), vec![0xca, 0xfe])),
+            );
+            let workspace_db = cx.update(|cx| {
+                cx.set_global(db::AppDatabase(db));
+                WorkspaceDb::global(cx)
+            });
+            let id = workspace_db.next_id().await.unwrap();
+            assert_eq!(i64::from(id), 8, "{legacy_reference}");
+            workspace_db.delete_workspace_by_id(id).await.unwrap();
+            assert_eq!(i64::from(workspace_db.next_id().await.unwrap()), 9);
+        }
     }
 
     #[test]

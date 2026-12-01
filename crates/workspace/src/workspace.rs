@@ -8248,6 +8248,11 @@ impl Workspace {
                     workspace.toggle_dock(DockPosition::Right, window, cx);
                 },
             ))
+            .when(self.bottom_dock.read(cx).panels_len() > 0, |this| {
+                this.on_action(cx.listener(|workspace, _: &ToggleBottomDock, window, cx| {
+                    workspace.toggle_dock(DockPosition::Bottom, window, cx);
+                }))
+            })
             .on_action(cx.listener(
                 |workspace: &mut Workspace, _: &CloseActiveDock, window, cx| {
                     if !workspace.close_active_dock(window, cx) {
@@ -8560,6 +8565,10 @@ impl Workspace {
 
     pub fn has_active_modal(&self, _: &mut Window, cx: &mut App) -> bool {
         self.modal_layer.read(cx).has_active_modal()
+    }
+
+    pub fn can_focus_panel(&self, cx: &App) -> bool {
+        self.owns_window_chrome() && !self.modal_layer.read(cx).has_active_modal()
     }
 
     pub fn active_modal<V: ManagedView + 'static>(&self, cx: &App) -> Option<Entity<V>> {
@@ -19584,70 +19593,74 @@ mod tests {
 
     #[gpui::test]
     async fn test_toggle_theme_mode_persists_and_updates_active_theme(cx: &mut TestAppContext) {
-        use settings::{ThemeName, ThemeSelection};
-        use theme::SystemAppearance;
-        use zed_actions::theme::ToggleMode;
+        use settings::{DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, ThemeName, ThemeSelection};
+        use theme::{Appearance, ThemeRegistry};
 
         init_test(cx);
+        cx.update(|cx| {
+            theme_settings::load_user_theme(
+                &ThemeRegistry::global(cx),
+                include_bytes!("../../../assets/themes/claude/claude.json"),
+            )
+            .unwrap();
+            theme_settings::reload_theme(cx);
+        });
 
         let fs = FakeFs::new(cx.executor());
         let settings_fs: Arc<dyn fs::Fs> = fs.clone();
-
         fs.insert_tree(path!("/root"), json!({ "file.rs": "fn main() {}\n" }))
             .await;
 
-        // Build a test project and workspace view so the test can invoke
-        // the workspace action handler the same way the UI would.
-        let project = Project::test(fs.clone(), [path!("/root").as_ref()], cx).await;
-        let (workspace, cx) =
-            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        cx.update(|cx| {
+            settings::update_settings_file_with_completion(
+                settings_fs.clone(),
+                cx,
+                |settings, _| {
+                    settings.theme.theme = Some(ThemeSelection::Static(ThemeName(
+                        DEFAULT_LIGHT_THEME.into(),
+                    )));
+                },
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap();
 
-        // Seed the settings file with a plain static light theme so the
-        // first toggle always starts from a known persisted state.
-        workspace.update_in(cx, |_workspace, _window, cx| {
-            *SystemAppearance::global_mut(cx) = SystemAppearance(theme::Appearance::Light);
-            settings::update_settings_file(settings_fs.clone(), cx, |settings, _cx| {
-                settings.theme.theme = Some(ThemeSelection::Static(ThemeName("One Light".into())));
+        let project = Project::test(fs, [path!("/root").as_ref()], cx).await;
+        let (_, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let saved_theme = async || {
+            let settings_text = SettingsStore::load_settings(&settings_fs).await.unwrap();
+            let parsed: serde_json::Value =
+                settings::parse_json_with_comments(&settings_text).unwrap();
+            parsed["theme"].clone()
+        };
+
+        assert_eq!(saved_theme().await, json!(DEFAULT_LIGHT_THEME));
+        cx.read(|cx| {
+            assert_eq!(ThemeSettings::get_global(cx).theme.mode(), None);
+            assert_eq!(cx.theme().name.as_ref(), DEFAULT_LIGHT_THEME);
+            assert_eq!(cx.theme().appearance(), Appearance::Light);
+        });
+
+        for (mode, appearance, theme_name) in [
+            ("dark", Appearance::Dark, DEFAULT_DARK_THEME),
+            ("light", Appearance::Light, DEFAULT_LIGHT_THEME),
+        ] {
+            cx.dispatch_action(ToggleMode);
+            assert_eq!(
+                saved_theme().await,
+                json!({
+                    "mode": mode,
+                    "light": DEFAULT_LIGHT_THEME,
+                    "dark": DEFAULT_DARK_THEME,
+                }),
+            );
+            cx.read(|cx| {
+                assert_eq!(cx.theme().name.as_ref(), theme_name);
+                assert_eq!(cx.theme().appearance(), appearance);
             });
-        });
-        cx.executor().advance_clock(Duration::from_millis(200));
-        cx.run_until_parked();
-
-        // Confirm the initial persisted settings contain the static theme
-        // we just wrote before any toggling happens.
-        let settings_text = SettingsStore::load_settings(&settings_fs).await.unwrap();
-        assert!(settings_text.contains(r#""theme": "One Light""#));
-
-        // Toggle once. This should migrate the persisted theme settings
-        // into light/dark slots and enable system mode.
-        workspace.update_in(cx, |workspace, window, cx| {
-            workspace.toggle_theme_mode(&ToggleMode, window, cx);
-        });
-        cx.executor().advance_clock(Duration::from_millis(200));
-        cx.run_until_parked();
-
-        // 1. Static -> Dynamic
-        // this assertion checks theme changed from static to dynamic.
-        let settings_text = SettingsStore::load_settings(&settings_fs).await.unwrap();
-        let parsed: serde_json::Value = settings::parse_json_with_comments(&settings_text).unwrap();
-        assert_eq!(
-            parsed["theme"],
-            serde_json::json!({
-                "mode": "system",
-                "light": "One Light",
-                "dark": "One Dark"
-            })
-        );
-
-        // 2. Toggle again, suppose it will change the mode to light
-        workspace.update_in(cx, |workspace, window, cx| {
-            workspace.toggle_theme_mode(&ToggleMode, window, cx);
-        });
-        cx.executor().advance_clock(Duration::from_millis(200));
-        cx.run_until_parked();
-
-        let settings_text = SettingsStore::load_settings(&settings_fs).await.unwrap();
-        assert!(settings_text.contains(r#""mode": "light""#));
+        }
     }
 
     fn dirty_project_item(id: u64, path: &str, cx: &mut App) -> Entity<TestProjectItem> {
@@ -20822,6 +20835,11 @@ mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
         let workspace =
             multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+
+        cx.dispatch_action(ToggleBottomDock);
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(!workspace.bottom_dock().read(cx).is_open());
+        });
 
         let (zoomed_panel, sibling_panel) = workspace.update_in(cx, |workspace, window, cx| {
             workspace.register_action(|workspace, _: &ToggleSecondTestPanel, window, cx| {

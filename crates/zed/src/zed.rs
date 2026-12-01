@@ -6957,6 +6957,19 @@ mod tests {
 
     #[gpui::test]
     async fn ungrouped_terminal_restores_beside_the_active_project(cx: &mut TestAppContext) {
+        assert_ungrouped_terminal_restores_beside_project(None, cx).await;
+    }
+
+    #[gpui::test]
+    async fn ungrouped_terminal_restores_after_closing_the_last_project(cx: &mut TestAppContext) {
+        let initial_folder = PathBuf::from(path!("/initial-project"));
+        assert_ungrouped_terminal_restores_beside_project(Some(initial_folder), cx).await;
+    }
+
+    async fn assert_ungrouped_terminal_restores_beside_project(
+        initial_folder: Option<PathBuf>,
+        cx: &mut TestAppContext,
+    ) {
         use terminal_view::workspace_terminal_panel::{WorkspaceTerminalPanel, test_support};
         use workspace::OpenMode;
 
@@ -6965,10 +6978,17 @@ mod tests {
         cx.update(test_support::configure_interactive_shell);
         let folder = PathBuf::from(path!("/project"));
         app.fs.as_fake().insert_tree(&folder, json!({})).await;
+        if let Some(initial_folder) = &initial_folder {
+            app.fs
+                .as_fake()
+                .insert_tree(initial_folder, json!({}))
+                .await;
+        }
+        let close_last_project = initial_folder.is_some();
         let opened = cx
             .update(|cx| {
                 Workspace::new_local(
-                    vec![],
+                    initial_folder.into_iter().collect(),
                     app.clone(),
                     None,
                     None,
@@ -6980,7 +7000,30 @@ mod tests {
             .await
             .unwrap();
         let window = opened.window;
-        let scratch = opened.workspace;
+        let scratch = if close_last_project {
+            let key = opened
+                .workspace
+                .read_with(cx, |workspace, cx| workspace.project_group_key(cx));
+            let removed = window
+                .update(cx, |multi, window, cx| {
+                    multi.remove_project_group(&key, window, cx)
+                })
+                .unwrap()
+                .await
+                .unwrap();
+            assert!(removed);
+            window
+                .read_with(cx, |multi, cx| {
+                    let scratch = multi.workspace();
+                    assert_ne!(scratch, &opened.workspace);
+                    assert!(scratch.read(cx).root_paths(cx).is_empty());
+                    scratch.clone()
+                })
+                .unwrap()
+        } else {
+            opened.workspace
+        };
+        let scratch_id = scratch.read_with(cx, |workspace, _| workspace.database_id().unwrap());
         cx.run_until_parked();
         let panel = window
             .update(cx, |_, window, cx| {
@@ -6994,7 +7037,6 @@ mod tests {
             })
             .unwrap();
         let (terminal_id, _) = test_support::wait_for_ready_shell(&panel, cx).await;
-        let scratch_id = scratch.read_with(cx, |workspace, _| workspace.database_id().unwrap());
         let project = window
             .update(cx, |multi, window, cx| {
                 multi.open_project(vec![folder], OpenMode::Activate, window, cx)

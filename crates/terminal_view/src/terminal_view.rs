@@ -946,8 +946,15 @@ impl TerminalView {
         }
         let mut text = paths
             .iter()
-            .filter_map(|path| Some(format!(" {}", shlex::try_quote(path.to_str()?).ok()?)))
+            .filter_map(|path| path.to_str())
+            // Terminal paste can forward control characters as keystrokes.
+            .filter(|path| !path.chars().any(char::is_control))
+            .filter_map(|path| shlex::try_quote(path).ok())
+            .map(|path| format!(" {path}"))
             .collect::<String>();
+        if text.is_empty() {
+            return;
+        }
         text.push(' ');
         window.focus(&self.focus_handle(cx), cx);
         self.terminal.update(cx, |terminal, _| {

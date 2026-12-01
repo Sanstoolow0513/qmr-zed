@@ -480,53 +480,15 @@ impl Sidebar {
     ) {
         if let Some(multi_workspace) = self.multi_workspace.upgrade() {
             multi_workspace.update(cx, |multi_workspace, cx| {
-                multi_workspace.activate(workspace.clone(), None, window, cx);
+                if multi_workspace.workspace() != &workspace {
+                    multi_workspace.activate(workspace.clone(), None, window, cx);
+                }
                 multi_workspace.retain_active_workspace(cx);
             });
         }
-        Self::with_terminal_panel(
-            workspace,
-            window,
-            cx,
-            move |panel, workspace, window, cx| {
-                panel.update(cx, |panel, cx| {
-                    panel.restore_terminal(metadata, true, Some(workspace), window, cx)
-                });
-            },
-        );
-    }
-
-    fn with_terminal_panel(
-        workspace: Entity<Workspace>,
-        window: &mut Window,
-        cx: &mut App,
-        callback: impl FnOnce(Entity<WorkspaceTerminalPanel>, &Workspace, &mut Window, &mut App)
-        + 'static,
-    ) {
-        if let Some(panel) = workspace.read(cx).panel::<WorkspaceTerminalPanel>(cx) {
-            workspace.update(cx, |workspace, cx| {
-                callback(panel, workspace, window, cx);
-                workspace.focus_panel::<WorkspaceTerminalPanel>(window, cx);
-            });
-            return;
-        }
-        let mut async_cx = window.to_async(cx);
-        cx.spawn(async move |_cx| {
-            let panel =
-                WorkspaceTerminalPanel::load(workspace.downgrade(), async_cx.clone()).await?;
-            workspace.update_in(&mut async_cx, |workspace, window, cx| {
-                let panel = workspace
-                    .panel::<WorkspaceTerminalPanel>(cx)
-                    .unwrap_or_else(|| {
-                        workspace.add_panel(panel.clone(), window, cx);
-                        panel
-                    });
-                callback(panel, workspace, window, cx);
-                workspace.focus_panel::<WorkspaceTerminalPanel>(window, cx);
-            })?;
-            anyhow::Ok(())
-        })
-        .detach_and_log_err(cx);
+        workspace.update(cx, |workspace, cx| {
+            WorkspaceTerminalPanel::open_saved_terminal(workspace, metadata, window, cx);
+        });
     }
 
     fn open_terminal_workspace(
@@ -617,10 +579,8 @@ impl Sidebar {
     }
 
     fn create_terminal(workspace: Entity<Workspace>, window: &mut Window, cx: &mut App) {
-        Self::with_terminal_panel(workspace, window, cx, |panel, workspace, window, cx| {
-            panel.update(cx, |panel, cx| {
-                panel.new_terminal(Some(workspace), window, cx)
-            })
+        workspace.update(cx, |workspace, cx| {
+            WorkspaceTerminalPanel::open_shell(workspace, None, false, window, cx);
         });
     }
 

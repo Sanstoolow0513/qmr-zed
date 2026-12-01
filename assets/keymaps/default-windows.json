@@ -1051,7 +1051,9 @@
     "use_key_equivalents": true,
     "bindings": {
       "ctrl-f": "workspace_terminal::ToggleSearch",
+      "ctrl-shift-f": "workspace_terminal::ToggleSearch",
       "ctrl-w": ["terminal::SendKeystroke", "ctrl-w"],
+      "ctrl-f4": "workspace_terminal::CloseTerminal",
       "ctrl-shift-w": "workspace_terminal::CloseTerminal",
       "f2": "workspace_terminal::RenameTerminal",
       "ctrl-n": "workspace_terminal::NewTerminal",
