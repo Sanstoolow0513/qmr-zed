@@ -27,7 +27,7 @@ env:
 
 jobs:
   prepare:
-    if: github.repository == 'Sanstoolow0513/qmr-zed'
+    if: github.repository == 'Sanstoolow0513/qmr-zed' && inputs.tag == 'v2026.12.2'
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.release.outputs.version }}
@@ -45,6 +45,7 @@ jobs:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          test "$(git rev-parse HEAD)" = ee1e220b8029c71931d7ef152c0fe94ea5cca9c5
           python3 script/qmr-release.py check-tag --tag "$RELEASE_TAG"
           if gh release view "$RELEASE_TAG" --repo Sanstoolow0513/qmr-zed >/dev/null 2>&1; then
             echo 'Refusing to replace an existing release.' >&2
@@ -60,36 +61,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: windows-2022
-            os: windows
-            arch: x86_64
-            target: x86_64-pc-windows-msvc
-            client: QMRZed-x86_64.exe
-          - runner: windows-11-arm
-            os: windows
-            arch: aarch64
-            target: aarch64-pc-windows-msvc
-            client: QMRZed-aarch64.exe
-          - runner: macos-15-intel
-            os: macos
-            arch: x86_64
-            target: x86_64-apple-darwin
-            client: Zed-x86_64.dmg
-          - runner: macos-15
+          - runner: macos-26
             os: macos
             arch: aarch64
             target: aarch64-apple-darwin
             client: Zed-aarch64.dmg
-          - runner: ubuntu-24.04
-            os: linux
-            arch: x86_64
-            target: x86_64-unknown-linux-musl
-            client: zed-linux-x86_64.tar.gz
-          - runner: ubuntu-24.04-arm
-            os: linux
-            arch: aarch64
-            target: aarch64-unknown-linux-musl
-            client: zed-linux-aarch64.tar.gz
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
     env:
@@ -181,43 +157,12 @@ jobs:
           path: target/qmr-release/*
           if-no-files-found: error
 
-  bwrap:
-    if: github.repository == 'Sanstoolow0513/qmr-zed'
-    needs: prepare
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            arch: x86_64
-          - runner: ubuntu-24.04-arm
-            arch: aarch64
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
-    env:
-      ARCHITECTURE: ${{ matrix.arch }}
-    steps:
-      - uses: cachix/install-nix-action@02a151ada4993995686f9ed4f1be7cfbb229e56f
-        with:
-          github_access_token: ${{ github.token }}
-      - name: Build static bubblewrap
-        run: |
-          nix build nixpkgs#pkgsStatic.bubblewrap -L
-          mkdir -p target/qmr-release
-          cp result/bin/bwrap "bwrap-linux-$ARCHITECTURE"
-          chmod 755 "bwrap-linux-$ARCHITECTURE"
-          gzip -f --stdout --best "bwrap-linux-$ARCHITECTURE" > "target/qmr-release/bwrap-linux-$ARCHITECTURE.gz"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: qmr-bwrap-${{ matrix.arch }}
-          path: target/qmr-release/*
-          if-no-files-found: error
-
   publish:
     if: github.repository == 'Sanstoolow0513/qmr-zed'
-    needs: [prepare, bundle, bwrap]
+    needs: [prepare, bundle]
     runs-on: ubuntu-24.04
     permissions:
+      actions: read
       contents: write
     env:
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
@@ -229,6 +174,14 @@ jobs:
           ref: ${{ needs.prepare.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Download verified platform builds from the original tag run
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          github-token: ${{ github.token }}
+          run-id: '46863071029'
+          pattern: qmr-*
+          merge-multiple: true
+          path: target/qmr-release
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           pattern: qmr-*
