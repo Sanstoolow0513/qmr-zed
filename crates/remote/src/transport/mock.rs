@@ -69,6 +69,7 @@ pub struct MockRemoteConnection {
     options: MockConnectionOptions,
     server_channel: Arc<ChannelClient>,
     server_cx: SendableCx,
+    path_style: parking_lot::Mutex<PathStyle>,
     message_interceptors: parking_lot::Mutex<Option<MessageInterceptors>>,
     pub(crate) proxy_tx: parking_lot::Mutex<
         Option<
@@ -136,6 +137,18 @@ pub struct MockConnection;
 pub type ConnectGuard = oneshot::Sender<()>;
 
 impl MockConnection {
+    pub fn set_path_style(options: &RemoteConnectionOptions, path_style: PathStyle, cx: &mut App) {
+        let RemoteConnectionOptions::Mock(options) = options else {
+            panic!("setting path style requires a mock connection");
+        };
+        let (_, connection) = cx
+            .global::<MockConnectionRegistry>()
+            .pending
+            .get(&options.id)
+            .expect("path style must be set before connecting");
+        *connection.path_style.lock() = path_style;
+    }
+
     pub fn intercept_messages(
         options: &RemoteConnectionOptions,
         cx: &mut App,
@@ -202,6 +215,7 @@ impl MockConnection {
             options: opts.clone(),
             server_channel: server_client.clone(),
             server_cx: SendableCx::new(server_cx),
+            path_style: parking_lot::Mutex::new(PathStyle::local()),
             message_interceptors: parking_lot::Mutex::new(None),
             proxy_tx: Default::default(),
             proxy_exit_code: Default::default(),
@@ -361,7 +375,7 @@ impl RemoteConnection for MockRemoteConnection {
     }
 
     fn path_style(&self) -> PathStyle {
-        PathStyle::local()
+        *self.path_style.lock()
     }
 
     fn remote_platform(&self) -> crate::RemotePlatform {
