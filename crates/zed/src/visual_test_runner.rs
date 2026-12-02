@@ -106,7 +106,6 @@ use {
     image::RgbaImage,
     project::Project,
     project_panel::ProjectPanel,
-    settings::Settings as _,
     settings_ui::SettingsWindow,
     std::{
         path::{Path, PathBuf},
