@@ -7,9 +7,8 @@ description: Navigate workspace files and directories with Zed's project panel. 
 
 The project panel shows a tree view of your workspace's files and directories.
 Toggle it with {#action project_panel::ToggleFocus} ({#kb
-project_panel::ToggleFocus}), or click the file button in the tools navigation
-above the right-hand panel. When the panel is hidden, use the title bar's tools
-menu.
+project_panel::ToggleFocus}), or click the file tree button on the right side
+of the window title bar.
 
 QMR Zed uses compact rows, 12-pixel indentation, and colored **Claude Icons** by
 default. When one folder is open, its root row is hidden so the panel starts with

@@ -1153,13 +1153,13 @@ async fn test_remote_settings(cx: &mut TestAppContext, server_cx: &mut TestAppCo
             .await
             .ok()
             .and_then(|response| response.shell)
-            .and_then(|shell| task::shell_from_proto(shell).ok())
+            .and_then(|shell| project::shell_from_proto(shell).ok())
     } else {
         None
     };
     assert_eq!(
         remote_shell,
-        Some(task::Shell::Program("remote-shell".to_string())),
+        Some(util::shell::Shell::Program("remote-shell".to_string())),
         "Server terminal shell settings should take precedence over user settings"
     );
 
@@ -1971,7 +1971,6 @@ async fn test_remote_code_action_resolve(cx: &mut TestAppContext, server_cx: &mu
         editor.toggle_code_actions(
             &ToggleCodeActions {
                 deployed_from: None,
-                quick_launch: false,
             },
             window,
             cx,
@@ -2721,7 +2720,6 @@ async fn test_remote_code_lens_resolve(cx: &mut TestAppContext, server_cx: &mut 
         editor.toggle_code_actions(
             &ToggleCodeActions {
                 deployed_from: None,
-                quick_launch: false,
             },
             window,
             cx,
@@ -2740,7 +2738,7 @@ async fn test_remote_code_lens_resolve(cx: &mut TestAppContext, server_cx: &mut 
             .actions
             .get(0)
             .expect("Expected at least one item in menu");
-        assert_eq!(item.label(), "1 reference");
+        assert_eq!(item.action.lsp_action.title(), "1 reference");
     });
 }
 

@@ -273,7 +273,6 @@ impl Settings for WorkspaceSidebarSettings {
 
 #[derive(Clone, Debug, settings::RegisterSetting)]
 pub struct WorkspaceTerminalSettings {
-    pub button: bool,
     pub dock: settings::DockPosition,
     pub flexible: bool,
     pub default_width: gpui::Pixels,
@@ -286,7 +285,6 @@ impl Settings for WorkspaceTerminalSettings {
     fn from_settings(content: &settings::SettingsContent) -> Self {
         let settings = content.workspace_terminal.clone().unwrap_or_default();
         Self {
-            button: settings.button.unwrap_or(true),
             dock: settings.dock.unwrap_or(settings::DockPosition::Left),
             flexible: settings.flexible.unwrap_or(true),
             default_width: gpui::px(

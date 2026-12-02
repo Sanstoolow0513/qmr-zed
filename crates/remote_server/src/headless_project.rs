@@ -18,7 +18,6 @@ use project::{
     LspStore, LspStoreEvent, ManifestTree, PrettierStore, ProjectEnvironment, ProjectPath,
     ToolchainStore, WorktreeId,
     buffer_store::{BufferStore, BufferStoreEvent},
-    debugger::{breakpoint_store::BreakpointStore, dap_store::DapStore},
     git_store::GitStore,
     image_store::ImageId,
     lsp_store::log_store::{
@@ -26,7 +25,6 @@ use project::{
     },
     project_settings::SettingsObserver,
     search::SearchQuery,
-    task_store::TaskStore,
     trusted_worktrees::{PathTrust, RemoteHostLocation, TrustedWorktrees},
     worktree_store::{WorktreeIdCounter, WorktreeStore},
 };
@@ -58,9 +56,6 @@ pub struct HeadlessProject {
     pub worktree_store: Entity<WorktreeStore>,
     pub buffer_store: Entity<BufferStore>,
     pub lsp_store: Entity<LspStore>,
-    pub task_store: Entity<TaskStore>,
-    pub dap_store: Entity<DapStore>,
-    pub breakpoint_store: Entity<BreakpointStore>,
 
     pub settings_observer: Entity<SettingsObserver>,
     pub next_entry_id: Arc<AtomicUsize>,
@@ -117,7 +112,6 @@ impl HeadlessProject {
         init_worktree_trust: bool,
         cx: &mut Context<Self>,
     ) -> Self {
-        debug_adapter_extension::init(proxy.clone(), cx);
         languages::init(languages.clone(), fs.clone(), node_runtime.clone(), cx);
 
         let worktree_store = cx.new(|cx| {
@@ -155,30 +149,6 @@ impl HeadlessProject {
             buffer_store
         });
 
-        let breakpoint_store = cx.new(|_| {
-            let mut breakpoint_store =
-                BreakpointStore::local(worktree_store.clone(), buffer_store.clone());
-            breakpoint_store.shared(REMOTE_SERVER_PROJECT_ID, session.clone());
-
-            breakpoint_store
-        });
-
-        let dap_store = cx.new(|cx| {
-            let mut dap_store = DapStore::new_local(
-                http_client.clone(),
-                node_runtime.clone(),
-                fs.clone(),
-                environment.clone(),
-                toolchain_store.read(cx).as_language_toolchain_store(),
-                worktree_store.clone(),
-                breakpoint_store.clone(),
-                true,
-                cx,
-            );
-            dap_store.shared(REMOTE_SERVER_PROJECT_ID, session.clone(), cx);
-            dap_store
-        });
-
         let git_store = cx.new(|cx| {
             let mut store = GitStore::local(
                 &worktree_store,
@@ -201,26 +171,8 @@ impl HeadlessProject {
             )
         });
 
-        let task_store = cx.new(|cx| {
-            let mut task_store = TaskStore::local(
-                buffer_store.downgrade(),
-                worktree_store.clone(),
-                toolchain_store.read(cx).as_language_toolchain_store(),
-                environment.clone(),
-                git_store.clone(),
-                cx,
-            );
-            task_store.shared(REMOTE_SERVER_PROJECT_ID, session.clone(), cx);
-            task_store
-        });
         let settings_observer = cx.new(|cx| {
-            let mut observer = SettingsObserver::new_local(
-                fs.clone(),
-                worktree_store.clone(),
-                task_store.clone(),
-                true,
-                cx,
-            );
+            let mut observer = SettingsObserver::new_local(fs.clone(), worktree_store.clone(), cx);
             observer.shared(REMOTE_SERVER_PROJECT_ID, session.clone(), cx);
             observer
         });
@@ -274,10 +226,7 @@ impl HeadlessProject {
         session.subscribe_to_entity(REMOTE_SERVER_PROJECT_ID, &buffer_store);
         session.subscribe_to_entity(REMOTE_SERVER_PROJECT_ID, &cx.entity());
         session.subscribe_to_entity(REMOTE_SERVER_PROJECT_ID, &lsp_store);
-        session.subscribe_to_entity(REMOTE_SERVER_PROJECT_ID, &task_store);
         session.subscribe_to_entity(REMOTE_SERVER_PROJECT_ID, &toolchain_store);
-        session.subscribe_to_entity(REMOTE_SERVER_PROJECT_ID, &dap_store);
-        session.subscribe_to_entity(REMOTE_SERVER_PROJECT_ID, &breakpoint_store);
         session.subscribe_to_entity(REMOTE_SERVER_PROJECT_ID, &settings_observer);
         session.subscribe_to_entity(REMOTE_SERVER_PROJECT_ID, &git_store);
 
@@ -323,11 +272,7 @@ impl HeadlessProject {
         WorktreeStore::init(&session);
         SettingsObserver::init(&session);
         LspStore::init(&session);
-        TaskStore::init(Some(&session));
         ToolchainStore::init(&session);
-        DapStore::init(&session, cx);
-        // todo(debugger): Re init breakpoint store when we set it up for collab
-        BreakpointStore::init(&session);
         GitStore::init(&session);
 
         let (search_buffer_batches, batches) = async_channel::bounded::<SearchBufferBatch>(1);
@@ -391,9 +336,6 @@ impl HeadlessProject {
             worktree_store,
             buffer_store,
             lsp_store,
-            task_store,
-            dap_store,
-            breakpoint_store,
 
             languages,
             extensions,
@@ -1435,7 +1377,7 @@ impl HeadlessProject {
         envelope: TypedEnvelope<proto::GetDirectoryEnvironment>,
         mut cx: AsyncApp,
     ) -> Result<proto::DirectoryEnvironment> {
-        let shell = task::shell_from_proto(envelope.payload.shell.context("missing shell")?)?;
+        let shell = project::shell_from_proto(envelope.payload.shell.context("missing shell")?)?;
         let directory = PathBuf::from(envelope.payload.directory);
         let environment = this
             .update(&mut cx, |this, cx| {
@@ -1466,7 +1408,7 @@ impl HeadlessProject {
         log::debug!("handle_get_terminal_shell: resolved remote terminal shell setting: {shell:?}");
 
         Ok(proto::GetTerminalShellResponse {
-            shell: Some(task::shell_to_proto(shell)),
+            shell: Some(project::shell_to_proto(shell)),
         })
     }
 }

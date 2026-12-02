@@ -812,10 +812,6 @@ pub struct ProjectPanelAutoOpenSettings {
 #[with_fallible_options]
 #[derive(Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug)]
 pub struct ProjectPanelSettingsContent {
-    /// Whether to show the project panel button in the tools navigation.
-    ///
-    /// Default: true
-    pub button: Option<bool>,
     /// Whether to hide gitignore files in the project panel.
     ///
     /// Default: false
@@ -1224,8 +1220,6 @@ pub struct WorkspaceSidebarSettingsContent {
 #[with_fallible_options]
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom)]
 pub struct WorkspaceTerminalSettingsContent {
-    /// Show the workspace terminal entry in the tools menu.
-    pub button: Option<bool>,
     /// Dock the workspace terminal panel on the left or right.
     pub dock: Option<DockPosition>,
     /// Use proportional panel sizing.

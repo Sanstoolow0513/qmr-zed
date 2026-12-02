@@ -179,34 +179,14 @@ Zed has no project model. A project is a folder. There's no wizard, no SDK selec
 This means:
 
 - Build commands are manual. Zed doesn't detect Maven or Gradle projects.
-- Run configurations don't exist. You define tasks or use the terminal.
+- Run build and test commands in the workspace terminal.
 - SDK management is external. Your language server uses whatever JDK is on your PATH.
 - There are no module boundaries. Zed sees folders, not project structure.
 
 **How to adapt:**
 
 - Create a `.zed/settings.json` in your project root for project-specific settings
-- Define common commands in `tasks.json` (open via Command Palette: {#action zed::OpenTasks}):
-
-```json
-[
-  {
-    "label": "build",
-    "command": "./gradlew build"
-  },
-  {
-    "label": "run",
-    "command": "./gradlew bootRun"
-  },
-  {
-    "label": "test current file",
-    "command": "./gradlew test --tests $ZED_STEM"
-  }
-]
-```
-
-- Use `Ctrl+Alt+R` to run tasks quickly
-- Lean on your terminal (`Alt+F12`) for anything tasks don't cover
+- Open the workspace terminal with {#kb:jetbrains workspace_terminal::Toggle} and run commands such as `./gradlew build` or `./gradlew bootRun`.
 - For multi-module projects, you can open each module as a separate Zed window, or open the root and navigate via file finder
 
 ### No Framework Integration
@@ -244,18 +224,6 @@ IntelliJ organizes auxiliary views into numbered tool windows (Project = 1, Git 
 Zed has three dock positions: left, bottom, and right. Panels can be moved between docks by dragging or through settings.
 
 > **Tip:** IntelliJ has an "Override IDE shortcuts" setting that lets terminal shortcuts like `Ctrl+Left/Right` work normally. In Zed, terminal keybindings are separate—check your keymap if familiar shortcuts aren't working in the terminal panel.
-
-### Debugging
-
-Both IntelliJ and Zed offer integrated debugging, but the experience differs:
-
-- Zed's [debugger](../debugger.md) uses the Debug Adapter Protocol (DAP), supporting multiple languages
-- Set breakpoints with `Ctrl+F8`
-- Start debugging with `Alt+Shift+F9`
-- Step through code with `F7` (step into), `F8` (step over), `Shift+F8` (step out)
-- Continue execution with `F9`
-
-The Debug Panel (`Cmd+5`) shows variables, call stack, and breakpoints—similar to IntelliJ's Debug tool window.
 
 ### Extensions vs. Plugins
 
@@ -346,7 +314,6 @@ Now that you're set up, here are some resources to help you get the most out of 
 
 - [All Settings](../reference/all-settings.md) — Customize settings, themes, and editor behavior
 - [Key Bindings](../key-bindings.md) — Learn how to customize and extend your keymap
-- [Tasks](../tasks.md) — Set up build and run commands for your projects
 - [AI Features](../ai/overview.md) — Explore Zed's AI capabilities beyond code completion
 - [Collaboration](../collaboration/overview.md) — Share your projects and code together in real time
 - [Languages](../languages.md) — Language-specific setup guides, including Java and Kotlin

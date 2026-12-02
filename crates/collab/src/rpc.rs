@@ -380,7 +380,6 @@ impl Server {
                 forward_read_only_project_request::<proto::LspExtExpandAbbreviation>,
             )
             .add_request_handler(forward_read_only_project_request::<proto::LspExtOpenDocs>)
-            .add_request_handler(forward_mutating_project_request::<proto::LspExtRunnables>)
             .add_request_handler(
                 forward_read_only_project_request::<proto::LspExtSwitchSourceHeader>,
             )
@@ -506,8 +505,6 @@ impl Server {
                 forward_mutating_project_request::<proto::GitAddPathToGitInfoExclude>,
             )
             .add_request_handler(forward_mutating_project_request::<proto::SetIndexText>)
-            .add_request_handler(forward_mutating_project_request::<proto::ToggleBreakpoint>)
-            .add_message_handler(broadcast_project_message_from_host::<proto::BreakpointsForFile>)
             .add_request_handler(forward_mutating_project_request::<proto::OpenCommitMessageBuffer>)
             .add_request_handler(forward_mutating_project_request::<proto::GitDiff>)
             .add_request_handler(forward_mutating_project_request::<proto::GetTreeDiff>)

@@ -4901,9 +4901,6 @@ impl LspStore {
             Self::handle_lsp_command::<lsp_ext_command::GoToParentModule>,
         );
         client.add_entity_request_handler(
-            Self::handle_lsp_command::<lsp_ext_command::GetLspRunnables>,
-        );
-        client.add_entity_request_handler(
             Self::handle_lsp_command::<lsp_ext_command::SwitchSourceHeader>,
         );
     }
@@ -6635,6 +6632,9 @@ impl LspStore {
         push_to_history: bool,
         cx: &mut Context<Self>,
     ) -> Task<Result<ProjectTransaction>> {
+        if action.lsp_action.is_run_or_debug_command() {
+            return Task::ready(Ok(ProjectTransaction::default()));
+        }
         if let Some((upstream_client, project_id)) = self.upstream_client() {
             let request = proto::ApplyCodeAction {
                 project_id,
@@ -6676,6 +6676,10 @@ impl LspStore {
                 )
                 .await
                 .context("resolving a code action")?;
+                if action.lsp_action.is_run_or_debug_command() {
+                    return Ok(ProjectTransaction::default());
+                }
+
                 if let Some(edit) = action.lsp_action.edit()
                     && (edit.changes.is_some() || edit.document_changes.is_some())
                 {
@@ -7890,6 +7894,7 @@ impl LspStore {
                         .collect::<Result<Vec<Vec<_>>>>()?
                         .into_iter()
                         .flatten()
+                        .filter(|action| !action.lsp_action.is_run_or_debug_command())
                         .collect(),
                 ))
             })
@@ -7906,6 +7911,7 @@ impl LspStore {
                         .await
                         .into_iter()
                         .flat_map(|(_, actions)| actions)
+                        .filter(|action| !action.lsp_action.is_run_or_debug_command())
                         .collect(),
                 ))
             })

@@ -127,7 +127,6 @@ pub fn init(cx: &mut App) {
                             ExtensionProvides::LanguageServers
                         }
                         ExtensionCategoryFilter::Snippets => ExtensionProvides::Snippets,
-                        ExtensionCategoryFilter::DebugAdapters => ExtensionProvides::DebugAdapters,
                     });
 
                     let existing = workspace
@@ -1552,7 +1551,7 @@ impl Render for ExtensionsPage {
                                 | ExtensionProvides::ContextServers
                                 | ExtensionProvides::Grammars // grammars do not add anything of value to users currently
                                 | ExtensionProvides::IndexedDocsProviders
-                                | ExtensionProvides::SlashCommands => false,
+                                | ExtensionProvides::SlashCommands | ExtensionProvides::DebugAdapters => false,
                                 _ => true,
                             })
                             .map(|provides| {

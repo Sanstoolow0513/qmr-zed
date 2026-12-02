@@ -58,11 +58,11 @@ impl AgentMonitor {
         let terminals: HashMap<_, _> = entries
             .iter()
             .filter_map(|entry| {
-                let Entry::Terminal {
+                let Entry::Terminal(super::SidebarTerminal {
                     workspace: Some(workspace),
                     metadata,
                     ..
-                } = entry
+                }) = entry
                 else {
                     return None;
                 };

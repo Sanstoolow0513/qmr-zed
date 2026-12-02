@@ -324,8 +324,8 @@ mod tests {
         ToolchainList, ToolchainLister, ToolchainMetadata,
     };
     use multi_buffer::MultiBuffer;
-    use task::ShellKind;
     use util::path;
+    use util::shell::ShellKind;
 
     struct TestPythonToolchainLister;
 

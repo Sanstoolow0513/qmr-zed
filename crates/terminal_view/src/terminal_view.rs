@@ -2,7 +2,6 @@ mod persistence;
 pub mod terminal_element;
 pub mod terminal_metadata_store;
 mod terminal_notification;
-pub mod terminal_panel;
 mod terminal_path_like_target;
 pub mod terminal_scrollbar;
 pub mod workspace_terminal_panel;
@@ -15,10 +14,9 @@ use gpui::{
     Action, AnyElement, App, ClipboardEntry, Corners, DismissEvent, Entity, EventEmitter,
     ExternalPaths, FocusHandle, Focusable, Font, KeyContext, KeyDownEvent, Keystroke, MouseButton,
     MouseDownEvent, Pixels, Point as GpuiPoint, Rems, Render, ScrollWheelEvent, Styled,
-    Subscription, Task, TaskExt, WeakEntity, actions, anchored, deferred, div,
+    Subscription, Task, WeakEntity, actions, anchored, deferred, div,
 };
 use menu;
-use persistence::TerminalDb;
 use project::{Project, ProjectEntryId, search::SearchQuery};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -34,16 +32,14 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use task::TaskId;
 use terminal::{
     Clear, Copy, Event, HoveredWord, MaybeNavigationTarget, Modes, MouseInputMode, Paste,
     PasteText, Point, Range, ScrollLineDown, ScrollLineUp, ScrollPageDown, ScrollPageUp,
-    ScrollToBottom, ScrollToTop, Search, ShowCharacterPalette, TaskState, TaskStatus, Terminal,
-    TerminalBounds, ToggleViMode,
+    ScrollToBottom, ScrollToTop, Search, ShowCharacterPalette, Terminal, TerminalBounds,
+    ToggleViMode,
     terminal_settings::{CursorShape, TerminalSettings},
 };
 use terminal_element::TerminalElement;
-use terminal_panel::TerminalPanel;
 use terminal_path_like_target::{hover_path_like_target, open_path_like_target};
 use terminal_scrollbar::TerminalScrollHandle;
 use ui::{
@@ -53,12 +49,9 @@ use ui::{
 };
 use util::ResultExt;
 use workspace::{
-    CloseActiveItem, DraggedSelection, DraggedTab, NewCenterTerminal, NewTerminal, Pane,
-    ToolbarItemLocation, Workspace, WorkspaceId, delete_unloaded_items,
-    item::{
-        HighlightedText, Item, ItemEvent, SerializableItem, TabContentParams, TabTooltipContent,
-    },
-    register_serializable_item,
+    CloseActiveItem, DraggedSelection, DraggedTab, NewTerminal, Pane, ToolbarItemLocation,
+    Workspace,
+    item::{HighlightedText, Item, ItemEvent, TabContentParams, TabTooltipContent},
     searchable::{
         Direction, SearchEvent, SearchOptions, SearchToken, SearchableItem, SearchableItemHandle,
     },
@@ -94,29 +87,12 @@ pub struct SendText(String);
 #[action(namespace = terminal)]
 pub struct SendKeystroke(String);
 
-actions!(
-    terminal,
-    [
-        /// Reruns the last executed task in the terminal.
-        RerunTask,
-    ]
-);
+actions!(terminal, []);
 
 /// Renames the terminal tab.
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema, PartialEq, Action)]
 #[action(namespace = terminal)]
 pub struct RenameTerminal;
-
-pub fn init(cx: &mut App) {
-    terminal_panel::init(cx);
-
-    register_serializable_item::<TerminalView>(cx);
-
-    cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
-        workspace.register_action(TerminalView::deploy);
-    })
-    .detach();
-}
 
 pub struct BlockProperties {
     pub height: u8,
@@ -153,11 +129,9 @@ pub struct TerminalView {
     // When `None`, visibility is derived from `mode` (hidden for embedded terminals).
     show_workspace_actions: Option<bool>,
     blinking_terminal_enabled: bool,
-    needs_serialize: bool,
     custom_title: Option<String>,
     hover: Option<HoverTarget>,
     hover_tooltip_update: Task<()>,
-    workspace_id: Option<WorkspaceId>,
     show_breadcrumbs: bool,
     block_below_cursor: Option<Rc<BlockProperties>>,
     scroll_top: Pixels,
@@ -222,29 +196,9 @@ impl Focusable for TerminalView {
 }
 
 impl TerminalView {
-    ///Create a new Terminal in the current working directory or the user's home directory
-    pub fn deploy(
-        workspace: &mut Workspace,
-        action: &NewCenterTerminal,
-        window: &mut Window,
-        cx: &mut Context<Workspace>,
-    ) {
-        let local = action.local;
-        let working_directory = default_working_directory(workspace, cx);
-        TerminalPanel::add_center_terminal(workspace, window, cx, move |project, cx| {
-            if local {
-                project.create_local_terminal(cx)
-            } else {
-                project.create_terminal_shell(working_directory, cx)
-            }
-        })
-        .detach_and_log_err(cx);
-    }
-
     pub fn new(
         terminal: Entity<Terminal>,
         workspace: WeakEntity<Workspace>,
-        workspace_id: Option<WorkspaceId>,
         project: WeakEntity<Project>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -304,12 +258,10 @@ impl TerminalView {
             background_corner_radii: None,
             read_only: false,
             show_workspace_actions: None,
-            workspace_id,
             show_breadcrumbs: TerminalSettings::get_global(cx).toolbar.breadcrumbs,
             block_below_cursor: None,
             scroll_top: Pixels::ZERO,
             scroll_handle,
-            needs_serialize: false,
             custom_title: None,
             ime_state: None,
             self_handle: cx.entity().downgrade(),
@@ -467,15 +419,9 @@ impl TerminalView {
         let label = label.filter(|l| !l.trim().is_empty());
         if self.custom_title != label {
             self.custom_title = label;
-            self.needs_serialize = true;
             cx.emit(ItemEvent::UpdateTab);
             cx.notify();
         }
-    }
-
-    pub(crate) fn mark_needs_serialize(&mut self, cx: &mut Context<Self>) {
-        self.needs_serialize = true;
-        cx.emit(ItemEvent::UpdateTab);
     }
 
     pub fn is_renaming(&self) -> bool {
@@ -519,10 +465,6 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.terminal.read(cx).task().is_some() {
-            return;
-        }
-
         let current_label = self
             .custom_title
             .clone()
@@ -575,11 +517,6 @@ impl TerminalView {
             menu.context(self.focus_handle.clone())
                 .when(self.shows_workspace_actions(), |menu| {
                     menu.action("New Terminal", Box::new(NewTerminal::default()))
-                        .localize_last()
-                        .action(
-                            "New Center Terminal",
-                            Box::new(NewCenterTerminal::default()),
-                        )
                         .localize_last()
                         .separator()
                 })
@@ -695,19 +632,6 @@ impl TerminalView {
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         self.terminal.update(cx, |term, _| term.select_all());
         cx.notify();
-    }
-
-    fn rerun_task(&mut self, _: &RerunTask, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only {
-            return;
-        }
-        let task = self
-            .terminal
-            .read(cx)
-            .task()
-            .map(|task| terminal_rerun_override(&task.spawned_task.id))
-            .unwrap_or_default();
-        window.dispatch_action(Box::new(task), cx);
     }
 
     fn clear(&mut self, _: &Clear, _: &mut Window, cx: &mut Context<Self>) {
@@ -1022,13 +946,60 @@ impl TerminalView {
         }
         let mut text = paths
             .iter()
-            .filter_map(|path| Some(format!(" {}", shlex::try_quote(path.to_str()?).ok()?)))
+            .filter_map(|path| path.to_str())
+            // Terminal paste can forward control characters as keystrokes.
+            .filter(|path| !path.chars().any(char::is_control))
+            .filter_map(|path| shlex::try_quote(path).ok())
+            .map(|path| format!(" {path}"))
             .collect::<String>();
+        if text.is_empty() {
+            return;
+        }
         text.push(' ');
         window.focus(&self.focus_handle(cx), cx);
         self.terminal.update(cx, |terminal, _| {
             terminal.paste(&text);
         });
+    }
+
+    fn paste_project_drop(&self, dropped: &dyn Any, window: &mut Window, cx: &mut App) -> bool {
+        let Some(project) = self.project.upgrade() else {
+            return false;
+        };
+        let project = project.read(cx);
+        let paths: Vec<_> = if let Some(tab) = dropped.downcast_ref::<DraggedTab>() {
+            if !self.workspace.upgrade().is_some_and(|workspace| {
+                workspace.read(cx).pane_for(tab.item.as_ref()).as_ref() == Some(&tab.pane)
+            }) {
+                return false;
+            }
+            let Some(path) = tab
+                .item
+                .project_path(cx)
+                .and_then(|path| project.absolute_path(&path, cx))
+            else {
+                return false;
+            };
+            vec![path]
+        } else if let Some(selection) = dropped.downcast_ref::<DraggedSelection>() {
+            selection
+                .items()
+                .filter_map(|entry| {
+                    let worktree = project.worktree_for_id(entry.worktree_id, cx)?.read(cx);
+                    Some(worktree.absolutize(&worktree.entry_for_id(entry.entry_id)?.path))
+                })
+                .collect()
+        } else if let Some(&id) = dropped.downcast_ref::<ProjectEntryId>() {
+            project
+                .path_for_entry(id, cx)
+                .and_then(|path| project.absolute_path(&path, cx))
+                .into_iter()
+                .collect()
+        } else {
+            return false;
+        };
+        self.add_paths_to_terminal(&paths, window, cx);
+        true
     }
 
     fn send_text(&mut self, text: &SendText, _: &mut Window, cx: &mut Context<Self>) {
@@ -1133,47 +1104,6 @@ impl TerminalView {
 
         dispatch_context
     }
-
-    fn set_terminal(
-        &mut self,
-        terminal: Entity<Terminal>,
-        window: &mut Window,
-        cx: &mut Context<TerminalView>,
-    ) {
-        self._terminal_subscriptions =
-            subscribe_for_terminal_events(&terminal, self.workspace.clone(), window, cx);
-        self.terminal = terminal;
-    }
-
-    fn rerun_button(&self, task: &TaskState) -> Option<IconButton> {
-        if self.read_only || !task.spawned_task.show_rerun {
-            return None;
-        }
-
-        let task_id = task.spawned_task.id.clone();
-        Some(
-            IconButton::new("rerun-icon", IconName::Rerun)
-                .icon_size(IconSize::Small)
-                .size(ButtonSize::Compact)
-                .icon_color(Color::Default)
-                .shape(ui::IconButtonShape::Square)
-                .tooltip(move |_window, cx| {
-                    Tooltip::localized_for_action("Rerun task", &RerunTask, cx)
-                })
-                .on_click(move |_, window, cx| {
-                    window.dispatch_action(Box::new(terminal_rerun_override(&task_id)), cx);
-                }),
-        )
-    }
-}
-
-fn terminal_rerun_override(task: &TaskId) -> zed_actions::Rerun {
-    zed_actions::Rerun {
-        task_id: Some(task.0.clone()),
-        allow_concurrent_runs: Some(true),
-        use_new_terminal: Some(false),
-        reevaluate_context: false,
-    }
 }
 
 fn subscribe_for_terminal_events(
@@ -1191,7 +1121,6 @@ fn subscribe_for_terminal_events(
             let current_cwd = terminal.read(cx).working_directory();
             if current_cwd != previous_cwd {
                 previous_cwd = current_cwd;
-                terminal_view.needs_serialize = true;
             }
 
             match event {
@@ -1458,7 +1387,6 @@ impl Render for TerminalView {
             .on_action(cx.listener(TerminalView::toggle_vi_mode))
             .on_action(cx.listener(TerminalView::show_character_palette))
             .on_action(cx.listener(TerminalView::select_all))
-            .on_action(cx.listener(TerminalView::rerun_task))
             .on_action(cx.listener(TerminalView::rename_terminal))
             .on_key_down(cx.listener(Self::key_down))
             .on_mouse_down(
@@ -1577,31 +1505,6 @@ impl Item for TerminalView {
             .cloned()
             .unwrap_or_else(|| terminal.title(true));
 
-        let (icon, icon_color, rerun_button) = match terminal.task() {
-            Some(terminal_task) => match &terminal_task.status {
-                TaskStatus::Running => (
-                    IconName::PlayFilled,
-                    Color::Disabled,
-                    self.rerun_button(terminal_task),
-                ),
-                TaskStatus::Unknown => (
-                    IconName::Warning,
-                    Color::Warning,
-                    self.rerun_button(terminal_task),
-                ),
-                TaskStatus::Completed { success } => {
-                    let rerun_button = self.rerun_button(terminal_task);
-
-                    if *success {
-                        (IconName::Check, Color::Success, rerun_button)
-                    } else {
-                        (IconName::XCircle, Color::Error, rerun_button)
-                    }
-                }
-            },
-            None => (IconName::Terminal, Color::Muted, None),
-        };
-
         let self_handle = self.self_handle.clone();
         h_flex()
             .gap_1()
@@ -1614,25 +1517,7 @@ impl Item for TerminalView {
                     .update(cx, |this, cx| this.rename_terminal(action, window, cx))
                     .ok();
             })
-            .child(
-                h_flex()
-                    .group("term-tab-icon")
-                    .child(
-                        div()
-                            .when(rerun_button.is_some(), |this| {
-                                this.hover(|style| style.invisible().w_0())
-                            })
-                            .child(Icon::new(icon).color(icon_color)),
-                    )
-                    .when_some(rerun_button, |this, rerun_button| {
-                        this.child(
-                            div()
-                                .absolute()
-                                .visible_on_hover("term-tab-icon")
-                                .child(rerun_button),
-                        )
-                    }),
-            )
+            .child(Icon::new(IconName::Terminal).color(Color::Muted))
             .child(
                 div()
                     .relative()
@@ -1686,7 +1571,7 @@ impl Item for TerminalView {
 
     fn handle_drop(
         &self,
-        active_pane: &Pane,
+        _active_pane: &Pane,
         dropped: &dyn Any,
         window: &mut Window,
         cx: &mut App,
@@ -1694,158 +1579,26 @@ impl Item for TerminalView {
         if self.read_only {
             return false;
         }
-        let Some(project) = self.project.upgrade() else {
-            return false;
-        };
-
         if let Some(paths) = dropped.downcast_ref::<ExternalPaths>() {
-            let is_local = project.read(cx).is_local();
-            if is_local {
-                self.add_paths_to_terminal(paths.paths(), window, cx);
-                return true;
-            }
-
-            return false;
-        } else if let Some(tab) = dropped.downcast_ref::<DraggedTab>() {
-            let Some(self_handle) = self.self_handle.upgrade() else {
-                return false;
-            };
-
-            let Some(workspace) = self.workspace.upgrade() else {
-                return false;
-            };
-
-            let Some(this_pane) = workspace.read(cx).pane_for(&self_handle) else {
-                return false;
-            };
-
-            let item = if tab.pane == this_pane {
-                active_pane.item_for_index(tab.ix)
-            } else {
-                tab.pane.read(cx).item_for_index(tab.ix)
-            };
-
-            let Some(item) = item else {
-                return false;
-            };
-
-            if item.downcast::<TerminalView>().is_some() {
-                let Some(split_direction) = active_pane.drag_split_direction() else {
-                    return false;
-                };
-
-                let Some(terminal_panel) = workspace.read(cx).panel::<TerminalPanel>(cx) else {
-                    return false;
-                };
-
-                if !terminal_panel.read(cx).center.panes().contains(&&this_pane) {
-                    return false;
-                }
-
-                let source = tab.pane.clone();
-                let item_id_to_move = item.item_id();
-                let is_zoomed = {
-                    let terminal_panel = terminal_panel.read(cx);
-                    if terminal_panel.active_pane == this_pane {
-                        active_pane.is_zoomed()
-                    } else {
-                        terminal_panel.active_pane.read(cx).is_zoomed()
-                    }
-                };
-
-                let workspace = workspace.downgrade();
-                let terminal_panel = terminal_panel.downgrade();
-                // Defer the split operation to avoid re-entrancy panic.
-                // The pane may be the one currently being updated, so we cannot
-                // call mark_positions (via split) synchronously.
-                window
-                    .spawn(cx, async move |cx| {
-                        cx.update(|window, cx| {
-                            let Ok(new_pane) = terminal_panel.update(cx, |terminal_panel, cx| {
-                                let new_pane = terminal_panel::new_terminal_pane(
-                                    workspace, project, is_zoomed, window, cx,
-                                );
-                                terminal_panel.apply_tab_bar_buttons(&new_pane, cx);
-                                terminal_panel.center.split(
-                                    &this_pane,
-                                    &new_pane,
-                                    split_direction,
-                                    cx,
-                                );
-                                anyhow::Ok(new_pane)
-                            }) else {
-                                return;
-                            };
-
-                            let Some(new_pane) = new_pane.log_err() else {
-                                return;
-                            };
-
-                            workspace::move_item(
-                                &source,
-                                &new_pane,
-                                item_id_to_move,
-                                new_pane.read(cx).active_item_index(),
-                                true,
-                                window,
-                                cx,
-                            );
-                        })
-                        .ok();
-                    })
-                    .detach();
-
-                return true;
-            } else {
-                if let Some(project_path) = item.project_path(cx)
-                    && let Some(path) = project.read(cx).absolute_path(&project_path, cx)
-                {
-                    self.add_paths_to_terminal(&[path], window, cx);
-                    return true;
-                }
-            }
-
-            return false;
-        } else if let Some(selection) = dropped.downcast_ref::<DraggedSelection>() {
-            let project = project.read(cx);
-            let paths = selection
-                .items()
-                .map(|selected_entry| selected_entry.entry_id)
-                .filter_map(|entry_id| project.path_for_entry(entry_id, cx))
-                .filter_map(|project_path| project.absolute_path(&project_path, cx))
-                .collect::<Vec<_>>();
-
-            if !paths.is_empty() {
-                self.add_paths_to_terminal(&paths, window, cx);
-            }
-
-            return true;
-        } else if let Some(&entry_id) = dropped.downcast_ref::<ProjectEntryId>() {
-            let project = project.read(cx);
-            if let Some(path) = project
-                .path_for_entry(entry_id, cx)
-                .and_then(|project_path| project.absolute_path(&project_path, cx))
+            if !self
+                .project
+                .upgrade()
+                .is_some_and(|project| project.read(cx).is_local())
             {
-                self.add_paths_to_terminal(&[path], window, cx);
+                return false;
             }
-
+            self.add_paths_to_terminal(paths.paths(), window, cx);
             return true;
         }
-
-        false
+        self.paste_project_drop(dropped, window, cx)
     }
 
     fn tab_extra_context_menu_actions(
         &self,
         _window: &mut Window,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) -> Vec<(SharedString, Box<dyn gpui::Action>)> {
-        let terminal = self.terminal.read(cx);
-        if terminal.task().is_none() {
-            vec![("Rename".into(), Box::new(RenameTerminal))]
-        } else {
-            Vec::new()
-        }
+        vec![("Rename".into(), Box::new(RenameTerminal))]
     }
 
     fn buffer_kind(&self, _: &App) -> workspace::item::ItemBufferKind {
@@ -1856,43 +1609,8 @@ impl Item for TerminalView {
         true
     }
 
-    fn clone_on_split(
-        &self,
-        workspace_id: Option<WorkspaceId>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Task<Option<Entity<Self>>> {
-        let Ok(terminal) = self.project.update(cx, |project, cx| {
-            let cwd = project
-                .active_project_directory(cx)
-                .map(|it| it.to_path_buf());
-            project.clone_terminal(self.terminal(), cx, cwd)
-        }) else {
-            return Task::ready(None);
-        };
-        cx.spawn_in(window, async move |this, cx| {
-            let terminal = terminal.await.log_err()?;
-            this.update_in(cx, |this, window, cx| {
-                cx.new(|cx| {
-                    TerminalView::new(
-                        terminal,
-                        this.workspace.clone(),
-                        workspace_id,
-                        this.project.clone(),
-                        window,
-                        cx,
-                    )
-                })
-            })
-            .ok()
-        })
-    }
-
-    fn is_dirty(&self, cx: &App) -> bool {
-        match self.terminal.read(cx).task() {
-            Some(task) => task.status == TaskStatus::Running,
-            None => self.has_bell(),
-        }
+    fn is_dirty(&self, _cx: &App) -> bool {
+        self.has_bell()
     }
 
     fn has_conflict(&self, _cx: &App) -> bool {
@@ -1929,141 +1647,8 @@ impl Item for TerminalView {
         ))
     }
 
-    fn added_to_workspace(
-        &mut self,
-        workspace: &mut Workspace,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.terminal().read(cx).task().is_none() {
-            if let Some((new_id, old_id)) = workspace.database_id().zip(self.workspace_id) {
-                log::debug!(
-                    "Updating workspace id for the terminal, old: {old_id:?}, new: {new_id:?}",
-                );
-                let db = TerminalDb::global(cx);
-                let entity_id = cx.entity_id().as_u64();
-                cx.background_spawn(async move {
-                    db.update_workspace_id(new_id, old_id, entity_id).await
-                })
-                .detach();
-            }
-            self.workspace_id = workspace.database_id();
-        }
-    }
-
     fn to_item_events(event: &Self::Event, f: &mut dyn FnMut(ItemEvent)) {
         f(*event)
-    }
-}
-
-impl SerializableItem for TerminalView {
-    fn serialized_item_kind() -> &'static str {
-        "Terminal"
-    }
-
-    fn cleanup(
-        workspace_id: WorkspaceId,
-        alive_items: Vec<workspace::ItemId>,
-        _window: &mut Window,
-        cx: &mut App,
-    ) -> Task<anyhow::Result<()>> {
-        let db = TerminalDb::global(cx);
-        delete_unloaded_items(alive_items, workspace_id, "terminals", &db, cx)
-    }
-
-    fn serialize(
-        &mut self,
-        _workspace: &mut Workspace,
-        item_id: workspace::ItemId,
-        _closing: bool,
-        cx: &mut Context<Self>,
-    ) -> Option<Task<anyhow::Result<()>>> {
-        let terminal = self.terminal().read(cx);
-        if terminal.task().is_some() {
-            return None;
-        }
-
-        if !self.needs_serialize {
-            return None;
-        }
-
-        let workspace_id = self.workspace_id?;
-        let cwd = terminal.working_directory();
-        let custom_title = self.custom_title.clone();
-        self.needs_serialize = false;
-
-        let db = TerminalDb::global(cx);
-        Some(cx.background_spawn(async move {
-            if let Some(cwd) = cwd {
-                db.save_working_directory(item_id, workspace_id, cwd)
-                    .await?;
-            }
-            db.save_custom_title(item_id, workspace_id, custom_title)
-                .await?;
-            Ok(())
-        }))
-    }
-
-    fn should_serialize(&self, _: &Self::Event) -> bool {
-        self.needs_serialize
-    }
-
-    fn deserialize(
-        project: Entity<Project>,
-        workspace: WeakEntity<Workspace>,
-        workspace_id: WorkspaceId,
-        item_id: workspace::ItemId,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Task<anyhow::Result<Entity<Self>>> {
-        window.spawn(cx, async move |cx| {
-            let (cwd, custom_title) = cx
-                .update(|_window, cx| {
-                    let db = TerminalDb::global(cx);
-                    let from_db = db
-                        .get_working_directory(item_id, workspace_id)
-                        .log_err()
-                        .flatten();
-                    let cwd = if from_db
-                        .as_ref()
-                        .is_some_and(|from_db| !from_db.as_os_str().is_empty())
-                    {
-                        from_db
-                    } else {
-                        workspace
-                            .upgrade()
-                            .and_then(|workspace| default_working_directory(workspace.read(cx), cx))
-                    };
-                    let custom_title = db
-                        .get_custom_title(item_id, workspace_id)
-                        .log_err()
-                        .flatten()
-                        .filter(|title| !title.trim().is_empty());
-                    (cwd, custom_title)
-                })
-                .ok()
-                .unwrap_or((None, None));
-
-            let terminal = project
-                .update(cx, |project, cx| project.create_terminal_shell(cwd, cx))
-                .await?;
-            cx.update(|window, cx| {
-                cx.new(|cx| {
-                    let mut view = TerminalView::new(
-                        terminal,
-                        workspace,
-                        Some(workspace_id),
-                        project.downgrade(),
-                        window,
-                        cx,
-                    );
-                    if custom_title.is_some() {
-                        view.custom_title = custom_title;
-                    }
-                    view
-                })
-            })
-        })
     }
 }
 
@@ -2410,13 +1995,6 @@ mod tests {
     async fn read_only_blocks_input_actions_and_preserves_output(cx: &mut TestAppContext) {
         let (project, _workspace, window_handle) = init_test_with_window(cx).await;
         cx.update(load_default_keymap);
-        let rerun_count = Rc::new(std::cell::Cell::new(0));
-        cx.update(|cx| {
-            cx.on_action({
-                let rerun_count = rerun_count.clone();
-                move |_: &zed_actions::Rerun, _| rerun_count.set(rerun_count.get() + 1)
-            });
-        });
         let (pane, terminal, terminal_view) =
             add_display_only_terminal(&project, window_handle, true, true, cx);
         let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
@@ -2445,7 +2023,6 @@ mod tests {
                 Box::new(PasteText),
                 Box::new(Clear),
                 Box::new(ShowCharacterPalette),
-                Box::new(RerunTask),
             ];
             for action in actions {
                 cx.update(|window, cx| window.dispatch_action(action, cx));
@@ -2467,7 +2044,6 @@ mod tests {
                 });
             });
         }
-        assert_eq!(rerun_count.get(), 0);
     }
 
     #[gpui::test]
@@ -2935,7 +2511,6 @@ mod tests {
                     TerminalView::new(
                         terminal.clone(),
                         workspace.downgrade(),
-                        None,
                         project.downgrade(),
                         window,
                         cx,
@@ -3276,28 +2851,9 @@ mod tests {
 
     #[gpui::test]
     async fn test_custom_title_initially_none(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-
-        let (project, workspace) = init_test(cx).await;
-
-        let terminal = project
-            .update(cx, |project, cx| project.create_terminal_shell(None, cx))
-            .await
-            .unwrap();
-
-        let terminal_view = cx
-            .add_window(|window, cx| {
-                TerminalView::new(
-                    terminal,
-                    workspace.downgrade(),
-                    None,
-                    project.downgrade(),
-                    window,
-                    cx,
-                )
-            })
-            .root(cx)
-            .unwrap();
+        let (project, _, window_handle) = init_test_with_window(cx).await;
+        let (_, _, terminal_view) =
+            add_display_only_terminal(&project, window_handle, false, false, cx);
 
         terminal_view.update(cx, |view, _cx| {
             assert!(view.custom_title().is_none());
@@ -3306,28 +2862,9 @@ mod tests {
 
     #[gpui::test]
     async fn test_set_custom_title(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-
-        let (project, workspace) = init_test(cx).await;
-
-        let terminal = project
-            .update(cx, |project, cx| project.create_terminal_shell(None, cx))
-            .await
-            .unwrap();
-
-        let terminal_view = cx
-            .add_window(|window, cx| {
-                TerminalView::new(
-                    terminal,
-                    workspace.downgrade(),
-                    None,
-                    project.downgrade(),
-                    window,
-                    cx,
-                )
-            })
-            .root(cx)
-            .unwrap();
+        let (project, _, window_handle) = init_test_with_window(cx).await;
+        let (_, _, terminal_view) =
+            add_display_only_terminal(&project, window_handle, false, false, cx);
 
         terminal_view.update(cx, |view, cx| {
             view.set_custom_title(Some("frontend".to_string()), cx);
@@ -3337,28 +2874,9 @@ mod tests {
 
     #[gpui::test]
     async fn test_set_custom_title_empty_becomes_none(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-
-        let (project, workspace) = init_test(cx).await;
-
-        let terminal = project
-            .update(cx, |project, cx| project.create_terminal_shell(None, cx))
-            .await
-            .unwrap();
-
-        let terminal_view = cx
-            .add_window(|window, cx| {
-                TerminalView::new(
-                    terminal,
-                    workspace.downgrade(),
-                    None,
-                    project.downgrade(),
-                    window,
-                    cx,
-                )
-            })
-            .root(cx)
-            .unwrap();
+        let (project, _, window_handle) = init_test_with_window(cx).await;
+        let (_, _, terminal_view) =
+            add_display_only_terminal(&project, window_handle, false, false, cx);
 
         terminal_view.update(cx, |view, cx| {
             view.set_custom_title(Some("test".to_string()), cx);
@@ -3373,61 +2891,10 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_custom_title_marks_needs_serialize(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-
-        let (project, workspace) = init_test(cx).await;
-
-        let terminal = project
-            .update(cx, |project, cx| project.create_terminal_shell(None, cx))
-            .await
-            .unwrap();
-
-        let terminal_view = cx
-            .add_window(|window, cx| {
-                TerminalView::new(
-                    terminal,
-                    workspace.downgrade(),
-                    None,
-                    project.downgrade(),
-                    window,
-                    cx,
-                )
-            })
-            .root(cx)
-            .unwrap();
-
-        terminal_view.update(cx, |view, cx| {
-            view.needs_serialize = false;
-            view.set_custom_title(Some("new_label".to_string()), cx);
-            assert!(view.needs_serialize);
-        });
-    }
-
-    #[gpui::test]
     async fn test_tab_content_uses_custom_title(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-
-        let (project, workspace) = init_test(cx).await;
-
-        let terminal = project
-            .update(cx, |project, cx| project.create_terminal_shell(None, cx))
-            .await
-            .unwrap();
-
-        let terminal_view = cx
-            .add_window(|window, cx| {
-                TerminalView::new(
-                    terminal,
-                    workspace.downgrade(),
-                    None,
-                    project.downgrade(),
-                    window,
-                    cx,
-                )
-            })
-            .root(cx)
-            .unwrap();
+        let (project, _, window_handle) = init_test_with_window(cx).await;
+        let (_, _, terminal_view) =
+            add_display_only_terminal(&project, window_handle, false, false, cx);
 
         terminal_view.update(cx, |view, cx| {
             view.set_custom_title(Some("my-server".to_string()), cx);
@@ -3466,7 +2933,6 @@ mod tests {
             TerminalView::new(
                 terminal.clone(),
                 workspace.downgrade(),
-                None,
                 project.downgrade(),
                 window,
                 cx,
@@ -3533,7 +2999,6 @@ mod tests {
             let mut terminal_view = TerminalView::new(
                 terminal.clone(),
                 workspace.downgrade(),
-                None,
                 project.downgrade(),
                 window,
                 cx,
@@ -3575,7 +3040,6 @@ mod tests {
             let mut terminal_view = TerminalView::new(
                 terminal.clone(),
                 workspace.downgrade(),
-                None,
                 project.downgrade(),
                 window,
                 cx,
@@ -3616,28 +3080,9 @@ mod tests {
     async fn test_tab_content_shows_terminal_title_when_custom_title_directly_set_empty(
         cx: &mut TestAppContext,
     ) {
-        cx.executor().allow_parking();
-
-        let (project, workspace) = init_test(cx).await;
-
-        let terminal = project
-            .update(cx, |project, cx| project.create_terminal_shell(None, cx))
-            .await
-            .unwrap();
-
-        let terminal_view = cx
-            .add_window(|window, cx| {
-                TerminalView::new(
-                    terminal,
-                    workspace.downgrade(),
-                    None,
-                    project.downgrade(),
-                    window,
-                    cx,
-                )
-            })
-            .root(cx)
-            .unwrap();
+        let (project, _, window_handle) = init_test_with_window(cx).await;
+        let (_, _, terminal_view) =
+            add_display_only_terminal(&project, window_handle, false, false, cx);
 
         terminal_view.update(cx, |view, cx| {
             view.custom_title = Some("".to_string());

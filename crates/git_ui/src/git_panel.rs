@@ -9297,10 +9297,8 @@ impl Panel for GitPanel {
         GitPanelSettings::get_global(cx).default_width
     }
 
-    fn icon(&self, _: &Window, cx: &App) -> Option<ui::IconName> {
-        GitPanelSettings::get_global(cx)
-            .button
-            .then_some(ui::IconName::GitBranch)
+    fn icon(&self, _: &Window, _: &App) -> Option<ui::IconName> {
+        Some(ui::IconName::GitBranch)
     }
 
     fn icon_tooltip(&self, _window: &Window, cx: &App) -> Option<&'static str> {
@@ -9327,11 +9325,6 @@ impl Panel for GitPanel {
         3
     }
 
-    fn hide_button_setting(&self, _: &App) -> Option<workspace::HideStatusItem> {
-        Some(workspace::HideStatusItem::new(|settings| {
-            settings.git_panel.get_or_insert_default().button = Some(false);
-        }))
-    }
 }
 
 pub fn panel_editor_container(_window: &mut Window, cx: &mut App) -> Div {

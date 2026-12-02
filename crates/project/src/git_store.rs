@@ -88,8 +88,8 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 use sum_tree::{Edit, SumTree, TreeMap};
-use task::Shell;
 use text::{Bias, BufferId, OffsetRangeExt, Rope, ToOffset};
+use util::shell::Shell;
 use util::{
     ResultExt, debug_panic,
     paths::{PathStyle, SanitizedPath},
@@ -9763,7 +9763,7 @@ impl Repository {
         self.send_job(
             "remove_worktree",
             Some(format!("git worktree remove: {}", path.display()).into()),
-            move |repo, cx| async move {
+            move |repo, _cx| async move {
                 match repo {
                     RepositoryState::Local(LocalRepositoryState { backend, fs, .. }) => {
                         // When forcing, delete the worktree directory ourselves before
@@ -9801,15 +9801,12 @@ impl Repository {
 
                         backend.remove_worktree(path.clone(), force).await?;
 
-                        let managed_worktree_base = cx.update(|cx| {
-                            let setting = &ProjectSettings::get_global(cx).git.worktree_directory;
-                            worktrees_directory_for_repo(
-                                &repository_anchor_path,
-                                setting,
-                                PathStyle::local(),
-                            )
-                            .log_err()
-                        });
+                        let managed_worktree_base = worktrees_directory_for_repo(
+                            &repository_anchor_path,
+                            git::repository::DEFAULT_WORKTREE_DIRECTORY,
+                            PathStyle::local(),
+                        )
+                        .log_err();
 
                         if let Some(managed_worktree_base) = managed_worktree_base {
                             remove_empty_managed_worktree_ancestors(
