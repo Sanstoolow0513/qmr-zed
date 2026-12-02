@@ -38,8 +38,6 @@ use util::{
     truncate_and_trailoff,
 };
 
-#[cfg(unix)]
-use std::os::unix::process::ExitStatusExt;
 use std::{
     borrow::Cow,
     cmp::{self, min},
