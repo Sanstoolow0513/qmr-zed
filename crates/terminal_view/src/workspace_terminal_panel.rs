@@ -17,7 +17,7 @@ use gpui::{
     Action, App, AsyncWindowContext, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable,
     PlatformDisplay, Subscription, Task, TaskExt, WeakEntity, WindowHandle, prelude::*,
 };
-use project::{Project, WorktreePaths};
+use project::{Project, ProjectEntryId, WorktreePaths};
 use search::{BufferSearchBar, buffer_search::Deploy as DeployBufferSearch};
 use serde::{Deserialize, Serialize};
 use settings::{Settings, TerminalNotificationDisplay};
@@ -26,7 +26,8 @@ use terminal::Event as TerminalEvent;
 use ui::{Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{
-    MultiWorkspace, ToolbarItemView, Workspace, WorkspaceId, WorkspaceTerminalSettings,
+    DraggedSelection, DraggedTab, MultiWorkspace, ToolbarItemView, Workspace, WorkspaceId,
+    WorkspaceTerminalSettings,
     dock::{DockPosition, Panel, PanelEvent},
     item::{ItemEvent, ItemHandle},
 };
@@ -1670,11 +1671,13 @@ impl Render for WorkspaceTerminalPanel {
         );
         let view = active.map(|terminal| terminal.view.clone());
         let search_bar = active.and_then(|terminal| terminal.search_bar.clone());
-        let accepts_external_paths = active.is_some_and(|terminal| {
-            terminal.kind.is_shell()
-                && (terminal.kind.force_local() || self.project.read(cx).is_local())
-                && !terminal.view.read(cx).is_read_only()
-        });
+        let shell = active
+            .filter(|terminal| terminal.kind.is_shell() && !terminal.view.read(cx).is_read_only());
+        let local_project = self.project.read(cx).is_local();
+        let accepts_project_paths =
+            shell.is_some_and(|terminal| local_project || !terminal.kind.force_local());
+        let accepts_external_paths =
+            shell.is_some_and(|terminal| local_project || terminal.kind.force_local());
         v_flex()
             .key_context("WorkspaceTerminal")
             .track_focus(&self.focus_handle)
@@ -1790,6 +1793,11 @@ impl Render for WorkspaceTerminalPanel {
                             .flex_1()
                             .min_h_0()
                             .w_full()
+                            .when(accepts_project_paths, |body| {
+                                body.on_drop(project_drop_listener::<DraggedSelection>(&view))
+                                    .on_drop(project_drop_listener::<DraggedTab>(&view))
+                                    .on_drop(project_drop_listener::<ProjectEntryId>(&view))
+                            })
                             .when(accepts_external_paths, |body| {
                                 let view = view.clone();
                                 body.on_drop(move |paths: &ExternalPaths, window, cx| {
@@ -1815,6 +1823,15 @@ impl Render for WorkspaceTerminalPanel {
                     )
                 }
             })
+    }
+}
+
+fn project_drop_listener<T: 'static>(
+    view: &Entity<TerminalView>,
+) -> impl Fn(&T, &mut Window, &mut App) + 'static {
+    let view = view.clone();
+    move |dropped, window, cx| {
+        view.update(cx, |view, cx| view.paste_project_drop(dropped, window, cx));
     }
 }
 
@@ -2261,6 +2278,95 @@ mod tests {
                 inactive_terminal.update(cx, |terminal, _| terminal.take_input_log().is_empty())
             );
         });
+    }
+
+    #[gpui::test]
+    async fn internal_file_drops_paste_paths_into_the_active_terminal(cx: &mut TestAppContext) {
+        use gpui::MouseButton;
+        use util::rel_path::rel_path;
+        use workspace::{DraggedSelection, SelectedEntry};
+
+        struct ProjectSelectionSource([SelectedEntry; 2]);
+        impl Render for ProjectSelectionSource {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .id("selection-source")
+                    .debug_selector(|| "selection-source".into())
+                    .size(px(40.))
+                    .on_drag(
+                        DraggedSelection {
+                            active_selection: self.0[0],
+                            marked_selections: Arc::from(self.0),
+                        },
+                        |_, _, _, cx| cx.new(|_| gpui::Empty),
+                    )
+            }
+        }
+
+        init_test(cx);
+        let fs = fs::FakeFs::new(cx.executor());
+        let root = std::path::Path::new(path!("/project"));
+        let names = ["first file.txt", "second.txt"];
+        fs.insert_tree(
+            root,
+            serde_json::json!({ "first file.txt": "", "second.txt": "" }),
+        )
+        .await;
+        let project = Project::test(fs, [root], cx).await;
+        let entries = project.read_with(cx, |project, cx| {
+            let worktree = project.visible_worktrees(cx).next().unwrap().read(cx);
+            names.map(|name| SelectedEntry {
+                worktree_id: worktree.id(),
+                entry_id: worktree.entry_for_path(rel_path(name)).unwrap().id,
+            })
+        });
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(root.join(names[0]), Default::default(), window, cx)
+            })
+            .await
+            .unwrap();
+        let view = workspace.update_in(cx, |workspace, window, cx| {
+            let source = cx.new(|_| ProjectSelectionSource(entries));
+            workspace.set_titlebar_item(source.into(), window, cx);
+            let panel = cx.new(|cx| WorkspaceTerminalPanel::new(workspace, window, cx));
+            workspace.add_panel(panel.clone(), window, cx);
+            add_terminal(&panel, window, cx);
+            workspace.focus_panel::<WorkspaceTerminalPanel>(window, cx);
+            panel.read(cx).visible_terminal_view().unwrap().clone()
+        });
+        cx.run_until_parked();
+        let paths = names.map(|name| {
+            shlex::try_quote(root.join(name).to_str().unwrap())
+                .unwrap()
+                .into_owned()
+        });
+        for (source, expected) in [
+            ("selection-source", format!(" {} {} ", paths[0], paths[1])),
+            ("TAB-0", format!(" {} ", paths[0])),
+        ] {
+            let source = cx.debug_bounds(source).unwrap().center();
+            let destination =
+                view.read_with(cx, |view, cx| view.terminal_bounds(cx).bounds.center());
+            cx.simulate_mouse_down(source, MouseButton::Left, Default::default());
+            cx.simulate_mouse_move(
+                source + gpui::point(px(8.), px(0.)),
+                MouseButton::Left,
+                Default::default(),
+            );
+            cx.simulate_mouse_move(destination, MouseButton::Left, Default::default());
+            cx.simulate_mouse_up(destination, MouseButton::Left, Default::default());
+            cx.update(|window, cx| {
+                assert!(view.focus_handle(cx).is_focused(window));
+                let terminal = view.read(cx).terminal().clone();
+                assert_eq!(
+                    terminal.update(cx, |terminal, _| terminal.take_input_log()),
+                    [expected.into_bytes()],
+                );
+            });
+        }
     }
 
     #[gpui::test]
