@@ -54,112 +54,9 @@ jobs:
       - name: Test release validation
         run: python3 script/test-qmr-release.py
 
-  bundle:
-    if: github.repository == 'Sanstoolow0513/qmr-zed'
-    needs: prepare
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: xcode-27
-            os: macos
-            arch: aarch64
-            target: aarch64-apple-darwin
-            client: Zed-aarch64.dmg
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 360
-    env:
-      TARGET: ${{ matrix.target }}
-      ARCHITECTURE: ${{ matrix.arch }}
-      CLIENT_OS: ${{ matrix.os }}
-      CLIENT_ASSET: ${{ matrix.client }}
-      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
-      RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
-    steps:
-      - name: Configure Windows checkout
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: git config --global core.symlinks false
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
-        with:
-          ref: ${{ needs.prepare.outputs.commit }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
-        with:
-          python-version: '3.12'
-      - name: Test Windows bundling contracts
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: ./script/test-windows-bundle.ps1
-      - name: Install Inno Setup when the runner image does not include it
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $inno = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path -LiteralPath $inno)) {
-            $setup = Join-Path $env:RUNNER_TEMP "innosetup.exe"
-            Invoke-WebRequest "https://jrsoftware.org/download.php/is.exe" -OutFile $setup
-            Start-Process $setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-" -Wait
-          }
-          if (-not (Test-Path -LiteralPath $inno)) { throw "Inno Setup was not installed." }
-      - name: Install Linux build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          ./script/linux
-          lld=$(clang -print-prog-name=ld.lld)
-          if [[ "$lld" != /* ]]; then
-            lld=$(command -v ld.lld || command -v ld.lld-18)
-          fi
-          {
-            echo "CC=clang"
-            echo "CXX=clang++"
-            echo "LLD=$lld"
-          } >> "$GITHUB_ENV"
-      - name: Download the WASI SDK used by release builds
-        shell: bash
-        run: ./script/download-wasi-sdk
-      - name: Build Windows installer and remote server
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: ./script/bundle-windows.ps1 -Architecture $env:ARCHITECTURE
-      - name: Build macOS disk image and remote server
-        if: runner.os == 'macOS'
-        run: ./script/bundle-mac "$TARGET"
-      - name: Build Linux archive and remote server
-        if: runner.os == 'Linux'
-        run: ./script/bundle-linux --skip-sentry
-      - name: Collect release assets
-        shell: bash
-        run: |
-          # licenses.md is generated into the bundle and ignored by git.
-          # checkout fails when the path is not in the commit.
-          if git cat-file -e "HEAD:assets/licenses.md" 2>/dev/null; then
-            git checkout -- assets/licenses.md
-          fi
-          if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
-            git status --porcelain
-            echo "The bundler modified tracked sources." >&2
-            exit 1
-          fi
-          python script/qmr-release.py package-server --target "$TARGET" --tag "$RELEASE_TAG" --commit "$RELEASE_COMMIT"
-          case "$CLIENT_OS" in
-            windows) client="target/$CLIENT_ASSET" ;;
-            macos) client="target/$TARGET/release/$CLIENT_ASSET" ;;
-            linux) client="target/release/$CLIENT_ASSET" ;;
-          esac
-          test -f "$client"
-          cp "$client" target/qmr-release/
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: qmr-${{ matrix.os }}-${{ matrix.arch }}
-          path: target/qmr-release/*
-          if-no-files-found: error
-
   publish:
     if: github.repository == 'Sanstoolow0513/qmr-zed'
-    needs: [prepare, bundle]
+    needs: prepare
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -182,13 +79,26 @@ jobs:
           pattern: qmr-*
           merge-multiple: true
           path: target/qmr-release
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-        with:
-          pattern: qmr-*
-          merge-multiple: true
-          path: target/qmr-release
-      - name: Verify complete release
-        run: python3 script/qmr-release.py verify-assets --tag "$RELEASE_TAG" --commit "$RELEASE_COMMIT"
+      - name: Verify the five published targets and generate their checksums
+        run: |
+          python3 - <<'PY'
+          import importlib.util
+          import os
+          from pathlib import Path
+          spec = importlib.util.spec_from_file_location("qmr_release", "script/qmr-release.py")
+          release = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(release)
+          version, commit = release.release_identity(os.environ["RELEASE_TAG"], os.environ["RELEASE_COMMIT"])
+          del release.TARGETS["aarch64-apple-darwin"]
+          release.CLIENT_ASSETS = tuple(name for name in release.CLIENT_ASSETS if name != "Zed-aarch64.dmg")
+          directory = Path("target/qmr-release")
+          validated = release.validate_assets(directory, version, commit)
+          expected = {*validated, directory / "SHA256SUMS.txt"}
+          if len(expected) != 18 or set(directory.iterdir()) != expected:
+              raise SystemExit("Unexpected release asset set")
+          print(f"Verified {len(expected)} files for {len(release.TARGETS)} platforms at {commit}")
+          PY
+          (cd target/qmr-release && sha256sum --check SHA256SUMS.txt)
       - name: Publish matching client and servers
         run: |
           verify_remote_tag() {
@@ -205,8 +115,21 @@ jobs:
             fi
           }
           verify_remote_tag
+          cat > "$RUNNER_TEMP/qmr-release-notes.md" <<'NOTES'
+          ## 更新内容
+
+          工作区侧栏现在统一管理终端会话。可以从项目树或编辑器标签将文件路径拖入终端；在空窗口中打开项目也会保留原有的 shell。文件树、Git 和终端入口已移至窗口标题栏。内置任务运行器、调试器和 Git 工作树选择器已移除。新增 QMR Cursor、Grok 和 Claude Dark Contrast 主题。
+
+          ## 下载平台
+
+          本版提供 Windows 和 Linux 的 x86_64、ARM64 安装包，以及 Intel Mac 的 x86_64 安装包，并附相应的远程服务端。
+
+          **Apple Silicon 用户请注意**：GitHub 未能分配 macOS ARM64 构建运行器，本版缺少原生 Apple Silicon 客户端和 macOS ARM64 远程服务端。需要这些文件的用户可下载 [v2026.11.22](https://github.com/Sanstoolow0513/qmr-zed/releases/tag/v2026.11.22)。
+
+          [完整变更记录](https://github.com/Sanstoolow0513/qmr-zed/compare/v2026.11.22...v2026.12.2)
+          NOTES
           gh release create "$RELEASE_TAG" target/qmr-release/* \
             --repo Sanstoolow0513/qmr-zed --verify-tag --draft \
-            --title "QMR Zed $RELEASE_TAG" --generate-notes
+            --title "QMR Zed $RELEASE_TAG" --notes-file "$RUNNER_TEMP/qmr-release-notes.md"
           verify_remote_tag
           gh release edit "$RELEASE_TAG" --repo Sanstoolow0513/qmr-zed --draft=false
