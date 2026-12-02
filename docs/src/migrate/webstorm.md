@@ -98,7 +98,7 @@ If you chose the JetBrains keymap during onboarding, most of your shortcuts shou
 | Rename Symbol                 | {#kb:jetbrains editor::Rename}                                                                        |
 | Reformat Code                 | {#kb:jetbrains editor::Format}                                                                        |
 | Toggle Project Panel          | {#kb:jetbrains project_panel::ToggleFocus}                                                            |
-| Toggle Terminal               | {#kb:jetbrains terminal_panel::Toggle}                                                                |
+| Toggle Terminal               | {#kb:jetbrains workspace_terminal::Toggle}                                                            |
 | Duplicate Line                | {#kb:jetbrains editor::DuplicateSelection}                                                            |
 | Delete Line                   | {#kb:jetbrains editor::DeleteLine}                                                                    |
 | Move Line Up/Down             | {#kb:jetbrains editor::MoveLineUp} / {#kb:jetbrains editor::MoveLineDown}                             |
@@ -107,17 +107,13 @@ If you chose the JetBrains keymap during onboarding, most of your shortcuts shou
 | Select by subword             | {#kb:jetbrains editor::SelectToPreviousSubwordStart} / {#kb:jetbrains editor::SelectToNextSubwordEnd} |
 | Comment Line                  | {#kb:jetbrains editor::ToggleComments}                                                                |
 | Go Back / Forward             | {#kb:jetbrains pane::GoBack} / {#kb:jetbrains pane::GoForward}                                        |
-| Toggle Breakpoint             | {#kb:jetbrains editor::ToggleBreakpoint}                                                              |
 
 ### Different Keybindings (WebStorm → Zed)
 
-| Action                 | WebStorm    | Zed (JetBrains keymap)   |
-| ---------------------- | ----------- | ------------------------ |
-| File Structure         | `Cmd + F12` | `Cmd + F12` (outline)    |
-| Navigate to Next Error | `F2`        | `F2`                     |
-| Run                    | `Ctrl + R`  | `Ctrl + Alt + R` (tasks) |
-| Debug                  | `Ctrl + D`  | `Alt + Shift + F9`       |
-| Stop                   | `Cmd + F2`  | `Ctrl + F2`              |
+| Action                 | WebStorm    | Zed (JetBrains keymap) |
+| ---------------------- | ----------- | ---------------------- |
+| File Structure         | `Cmd + F12` | `Cmd + F12` (outline)  |
+| Navigate to Next Error | `F2`        | `F2`                   |
 
 ### Unique to Zed
 
@@ -186,37 +182,14 @@ Zed takes a different approach: a project is just a folder. There's no setup wiz
 
 What this means in practice:
 
-- Run configurations aren't a thing. Define reusable commands in `tasks.json` instead. Note that your existing `.idea/` configurations won't carry over—you'll set up the ones you need fresh.
+- Keep reusable commands from WebStorm run configurations in your project scripts.
 - npm scripts live in the terminal. Run `npm run dev`, `pnpm build`, or `yarn test` directly—there's no dedicated npm panel.
 - No framework detection. Zed treats React, Angular, Vue, and vanilla JS/TS the same way.
 
 **How to adapt:**
 
 - Create a `.zed/settings.json` in your project root for project-specific settings
-- Define common commands in `tasks.json` (open via Command Palette: {#action zed::OpenTasks}):
-
-```json
-[
-  {
-    "label": "dev",
-    "command": "npm run dev"
-  },
-  {
-    "label": "build",
-    "command": "npm run build"
-  },
-  {
-    "label": "test",
-    "command": "npm test"
-  },
-  {
-    "label": "test current file",
-    "command": "npm test -- $ZED_FILE"
-  }
-]
-```
-
-- Lean on your terminal ({#kb:jetbrains terminal_panel::Toggle}) for anything tasks don't cover
+- Open the workspace terminal with {#kb:jetbrains workspace_terminal::Toggle} and run scripts such as `npm run dev`, `npm run build`, or `npm test`.
 
 ### No Framework Integration
 
@@ -241,7 +214,7 @@ WebStorm organizes auxiliary views into numbered tool windows. Zed uses a simila
 | -------------------- | -------------- | ------------------------------------------ |
 | Project              | Project Panel  | {#kb:jetbrains project_panel::ToggleFocus} |
 | Git                  | Git Panel      | {#kb:jetbrains git_panel::ToggleFocus}     |
-| Terminal             | Terminal Panel | {#kb:jetbrains terminal_panel::Toggle}     |
+| Terminal             | Terminal Panel | {#kb:jetbrains workspace_terminal::Toggle} |
 | Structure            | Outline Panel  | {#kb:jetbrains outline_panel::ToggleFocus} |
 | Problems             | Diagnostics    | {#kb:jetbrains diagnostics::Deploy}        |
 

@@ -179,34 +179,14 @@ Zed has no project model. A project is a folder. There's no wizard, no SDK selec
 This means:
 
 - Build commands are manual. Zed doesn't detect Maven or Gradle projects.
-- Run configurations don't exist. You define tasks or use the terminal.
+- Run build and test commands in the workspace terminal.
 - SDK management is external. Your language server uses whatever JDK is on your PATH.
 - There are no module boundaries. Zed sees folders, not project structure.
 
 **How to adapt:**
 
 - Create a `.zed/settings.json` in your project root for project-specific settings
-- Define common commands in `tasks.json` (open via Command Palette: {#action zed::OpenTasks}):
-
-```json
-[
-  {
-    "label": "build",
-    "command": "./gradlew build"
-  },
-  {
-    "label": "run",
-    "command": "./gradlew bootRun"
-  },
-  {
-    "label": "test current file",
-    "command": "./gradlew test --tests $ZED_STEM"
-  }
-]
-```
-
-- Use `Ctrl+Alt+R` to run tasks quickly
-- Lean on your terminal (`Alt+F12`) for anything tasks don't cover
+- Open the workspace terminal with {#kb:jetbrains workspace_terminal::Toggle} and run commands such as `./gradlew build` or `./gradlew bootRun`.
 - For multi-module projects, you can open each module as a separate Zed window, or open the root and navigate via file finder
 
 ### No Framework Integration

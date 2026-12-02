@@ -100,8 +100,8 @@ use {
     feature_flags::FeatureFlagAppExt as _,
     git_ui::project_diff::ProjectDiff,
     gpui::{
-        App, AppContext as _, Bounds, Entity, KeyBinding, Modifiers, VisualTestAppContext,
-        WindowBounds, WindowHandle, WindowOptions, point, px, size,
+        App, AppContext as _, Bounds, Entity, VisualTestAppContext, WindowBounds, WindowHandle,
+        WindowOptions, point, px, size,
     },
     image::RgbaImage,
     project::Project,
@@ -121,17 +121,12 @@ use {
 // All macOS-specific constants grouped together
 #[cfg(target_os = "macos")]
 mod constants {
-    use std::time::Duration;
-
     /// Baseline images are stored relative to this file
     pub const BASELINE_DIR: &str = "crates/zed/test_fixtures/visual_tests";
 
     /// Threshold for image comparison (0.0 to 1.0)
     /// Images must match at least this percentage to pass
     pub const MATCH_THRESHOLD: f64 = 0.99;
-
-    /// Tooltip show delay - must match TOOLTIP_SHOW_DELAY in gpui/src/elements/div.rs
-    pub const TOOLTIP_SHOW_DELAY: Duration = Duration::from_millis(500);
 }
 
 #[cfg(target_os = "macos")]

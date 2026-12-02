@@ -4,6 +4,7 @@
 
 title: Parallel Agents - Zed
 description: Run multiple agent threads and Terminal Threads concurrently using the Threads Sidebar, manage them across projects, and isolate work using Git worktrees.
+
 ---
 
 # Parallel Agents
@@ -16,7 +17,7 @@ Use **Panel Layout > Agentic** from the user menu in the title bar (or the `work
 
 ## Threads Sidebar {#threads-sidebar}
 
-The sidebar shows your threads grouped by project. Each project gets its own section with a header. Threads appear below with their title, status indicator, and which agent is running them. Threads running in linked Git worktrees appear under the same project as their main worktree. See [Worktree Isolation](#worktree-isolation).
+The sidebar shows your threads grouped by project. Each project gets its own section with a header. Threads appear below with their title, status indicator, and which agent is running them. Threads running in linked Git worktrees appear under the same project as their main worktree. See [Git Worktrees](#git-worktrees).
 
 Terminal Threads also appear as entries in the sidebar alongside agent threads, identified by a terminal icon. Click one to switch to it.
 
@@ -82,7 +83,7 @@ A single project can contain multiple folders (a multi-root folder project). Age
 - **From the title bar:** Click the project picker (the leftmost project name). For any local entry in the recent projects list, hover it and click the folder-with-plus icon (**Add Folder to this Project**) to merge that project's folders into the current project.
 - **From the Project panel:** Right-click a root folder or any empty space in the Project panel and choose **Add Folders to Project** to add more folders to the current project.
 
-## Git Worktrees
+## Git Worktrees {#git-worktrees}
 
 Create linked worktrees using Git in a shell. Open each worktree folder as a project to give it its own workspace terminal and branch selector.
 

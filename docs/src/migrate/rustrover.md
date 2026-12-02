@@ -182,40 +182,11 @@ Run builds and tests from the workspace terminal using the project’s normal co
 
 **Toolchain management is external.** RustRover lets you select and switch toolchains in its settings UI. In Zed, you manage toolchains through `rustup`.
 
-**Configuration is opt-in.** RustRover auto-generates `.idea` when you open a project. Zed doesn't generate anything. You create `.zed/settings.json`, `tasks.json`, and `debug.json` as needed.
+**Configuration is opt-in.** RustRover auto-generates `.idea` when you open a project. Create `.zed/settings.json` as needed for project-specific editor settings.
 
 **How to adapt:**
 
-- Create a `.zed/settings.json` in your project root for project-specific settings
-- Define common commands in `tasks.json` (open via Command Palette: {#action zed::OpenTasks}):
-
-```json
-[
-  {
-    "label": "cargo run",
-    "command": "cargo run"
-  },
-  {
-    "label": "cargo build",
-    "command": "cargo build"
-  },
-  {
-    "label": "cargo test",
-    "command": "cargo test"
-  },
-  {
-    "label": "cargo clippy",
-    "command": "cargo clippy"
-  },
-  {
-    "label": "cargo run --release",
-    "command": "cargo run --release"
-  }
-]
-```
-
-- Use `Ctrl+Alt+R` to run tasks quickly
-- Lean on your terminal (`Alt+F12`) for anything tasks don't cover
+Open the workspace terminal with {#kb:jetbrains workspace_terminal::Toggle} and run commands such as `cargo build`, `cargo test`, or `cargo clippy`.
 
 ### No Cargo Integration UI
 
