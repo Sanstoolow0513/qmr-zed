@@ -94,39 +94,7 @@ To get completions for `deno.json` or `package.json`, add the following to your 
   }
 ```
 
-## DAP support
-
-To debug deno programs, add this to `.zed/debug.json`
-
-```json [debug]
-[
-  {
-    "adapter": "JavaScript",
-    "label": "Deno",
-    "request": "launch",
-    "type": "pwa-node",
-    "cwd": "$ZED_WORKTREE_ROOT",
-    "program": "$ZED_FILE",
-    "runtimeExecutable": "deno",
-    "runtimeArgs": ["run", "--allow-all", "--inspect-wait"],
-    "attachSimplePort": 9229
-  }
-]
-```
-
-## Runnable support
-
-To run deno tasks like tests from the ui, add this to `.zed/tasks.json`
-
-```json [tasks]
-[
-  {
-    "label": "deno test",
-    "command": "deno test -A $ZED_FILE",
-    "tags": ["js-test"]
-  }
-]
-```
+Run Deno tests from the workspace terminal with `deno test`.
 
 ## See also:
 

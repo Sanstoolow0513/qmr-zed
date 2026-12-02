@@ -11,7 +11,6 @@ use ui::scrollbars::{ScrollbarVisibility, ShowScrollbar};
 
 #[derive(Deserialize, Debug, Clone, Copy, PartialEq, RegisterSetting)]
 pub struct ProjectPanelSettings {
-    pub button: bool,
     pub hide_gitignore: bool,
     pub default_width: Pixels,
     pub title_tooltip_delay: ProjectPanelTitleTooltipDelay,
@@ -97,7 +96,6 @@ impl Settings for ProjectPanelSettings {
     fn from_settings(content: &settings::SettingsContent) -> Self {
         let project_panel = content.project_panel.clone().unwrap();
         Self {
-            button: project_panel.button.unwrap(),
             hide_gitignore: project_panel.hide_gitignore.unwrap(),
             default_width: project_panel.default_width.unwrap().into_gpui(),
             dock: project_panel.dock.unwrap(),

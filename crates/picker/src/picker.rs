@@ -1788,7 +1788,7 @@ mod tests {
             ix: usize,
             selected: bool,
             _window: &mut Window,
-            _cx: &mut Context<Picker<Self>>,
+            cx: &mut Context<Picker<Self>>,
         ) -> Option<Self::ListItem> {
             Some(
                 ui::ListItem::new(ix)

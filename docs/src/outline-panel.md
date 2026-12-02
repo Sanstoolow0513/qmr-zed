@@ -7,9 +7,7 @@ description: Navigate code structure with Zed's outline panel. View symbols, jum
 
 In addition to the modal outline ({#kb outline::Toggle}), Zed offers an outline
 panel. Open it with {#action outline_panel::ToggleFocus}
-({#kb outline_panel::ToggleFocus}), or the outline button in the tools navigation
-above the right-hand panel. In a narrow panel, or when the panel is hidden, use
-the tools menu.
+({#kb outline_panel::ToggleFocus}), or **More → Outline Panel** in the workspace tools.
 
 When viewing a "singleton" buffer (i.e., a single file on a tab), the outline panel works similarly to that of the outline modal－it displays the outline of the current buffer's symbols. Each symbol entry shows its type prefix (such as "struct", "fn", "mod", "impl") along with the symbol name, helping you quickly identify what kind of symbol you're looking at. Clicking on an entry allows you to jump to the associated section in the file. The outline view will also automatically scroll to the section associated with the current cursor position within the file.
 

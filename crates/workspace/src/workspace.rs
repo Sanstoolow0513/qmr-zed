@@ -21,7 +21,6 @@ pub mod shared_screen;
 pub use shared_screen::SharedScreen;
 pub mod focus_follows_mouse;
 mod status_bar;
-pub mod tasks;
 mod theme_preview;
 mod toast_layer;
 mod toolbar;
@@ -78,7 +77,7 @@ pub use item::{
     ProjectItem, SerializableItem, SerializableItemHandle, WeakItemHandle,
 };
 use itertools::Itertools;
-use language::{Buffer, LanguageRegistry, Rope};
+use language::{LanguageRegistry, Rope};
 pub use modal_layer::*;
 use node_runtime::NodeRuntime;
 use notifications::{
@@ -103,7 +102,6 @@ use postage::stream::Stream;
 use project::{
     DirectoryLister, PathChange, Project, ProjectEntryId, ProjectPath, ResolvedPath,
     UpdatedEntriesSet, Worktree, WorktreeId, WorktreeSettings,
-    debugger::{breakpoint_store::BreakpointStoreEvent, session::ThreadStatus},
     git_store::{GitStoreEvent, RepositoryEvent},
     project_settings::ProjectSettings,
     toolchain_store::ToolchainStoreEvent,
@@ -136,7 +134,6 @@ use std::{
     env,
     hash::Hash,
     path::{Path, PathBuf},
-    process::ExitStatus,
     rc::Rc,
     sync::{
         Arc, LazyLock,
@@ -144,7 +141,6 @@ use std::{
     },
     time::Duration,
 };
-use task::{DebugScenario, SharedTaskContext, SpawnInTerminal};
 use theme::{ActiveTheme, ClientDecorationsExt, SystemAppearance};
 use theme_settings::ThemeSettings;
 pub use toolbar::{
@@ -166,7 +162,7 @@ pub use workspace_settings::{
     WorkspaceSidebarSettings, WorkspaceTerminalSettings, closing_last_window_quits_app,
     observe_accessible_mode,
 };
-use zed_actions::{Spawn, feedback::FileBugReport, theme::ToggleMode};
+use zed_actions::{feedback::FileBugReport, theme::ToggleMode};
 
 use crate::{dock::PanelSizeState, item::ItemBufferKind, notifications::NotificationId};
 use crate::{
@@ -328,42 +324,6 @@ static ZED_WINDOW_POSITION: LazyLock<Option<Point<Pixels>>> = LazyLock::new(|| {
         .and_then(parse_pixel_position_env_var)
 });
 
-pub trait TerminalProvider {
-    fn spawn(
-        &self,
-        task: SpawnInTerminal,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Task<Option<Result<ExitStatus>>>;
-}
-
-pub trait DebuggerProvider {
-    // `active_buffer` is used to resolve build task's name against language-specific tasks.
-    fn start_session(
-        &self,
-        definition: DebugScenario,
-        task_context: SharedTaskContext,
-        active_buffer: Option<Entity<Buffer>>,
-        worktree_id: Option<WorktreeId>,
-        window: &mut Window,
-        cx: &mut App,
-    );
-
-    fn spawn_task_or_modal(
-        &self,
-        workspace: &mut Workspace,
-        action: &Spawn,
-        window: &mut Window,
-        cx: &mut Context<Workspace>,
-    );
-
-    fn task_scheduled(&self, cx: &mut App);
-    fn debug_scenario_scheduled(&self, cx: &mut App);
-    fn debug_scenario_scheduled_last(&self, cx: &App) -> bool;
-
-    fn active_thread_state(&self, cx: &App) -> Option<ThreadStatus>;
-}
-
 /// Opens a file or directory.
 #[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
 #[action(namespace = workspace)]
@@ -465,8 +425,6 @@ actions!(
         SaveAs,
         /// Saves without formatting.
         SaveWithoutFormat,
-        /// Shuts down all debug adapters.
-        ShutdownDebugAdapters,
         /// Suppresses the current notification.
         SuppressNotification,
         /// Toggles the bottom dock.
@@ -625,19 +583,9 @@ pub struct ToggleFileFinder {
     pub include_ignored: Option<bool>,
 }
 
-/// Opens a new terminal in the center.
-#[derive(Default, PartialEq, Eq, Clone, Deserialize, JsonSchema, Action)]
-#[action(namespace = workspace)]
-#[serde(deny_unknown_fields)]
-pub struct NewCenterTerminal {
-    /// If true, creates a local terminal even in remote projects.
-    #[serde(default)]
-    pub local: bool,
-}
-
 /// Opens a new terminal.
 #[derive(Default, PartialEq, Eq, Clone, Deserialize, JsonSchema, Action)]
-#[action(namespace = workspace)]
+#[action(namespace = workspace, deprecated_aliases = ["workspace::NewCenterTerminal"])]
 #[serde(deny_unknown_fields)]
 pub struct NewTerminal {
     /// If true, creates a local terminal even in remote projects.
@@ -1345,23 +1293,6 @@ struct GlobalAppState(Arc<AppState>);
 
 impl Global for GlobalAppState {}
 
-/// Tracks worktree creation progress for the workspace.
-/// Read by the title bar to show a loading indicator on the worktree button.
-#[derive(Default)]
-pub struct ActiveWorktreeCreation {
-    pub label: Option<SharedString>,
-    pub is_switch: bool,
-}
-
-/// Captured workspace state used when switching between worktrees.
-/// Stores the layout and open files so they can be restored in the new workspace.
-pub struct PreviousWorkspaceState {
-    pub dock_structure: DockStructure,
-    pub open_file_paths: Vec<PathBuf>,
-    pub active_file_path: Option<PathBuf>,
-    pub focused_dock: Option<DockPosition>,
-}
-
 pub struct WorkspaceStore {
     workspaces: HashSet<(gpui::AnyWindowHandle, WeakEntity<Workspace>)>,
     client: Arc<Client>,
@@ -1528,7 +1459,6 @@ pub enum Event {
     ModalOpened,
     Activate,
     PanelAdded(AnyView),
-    WorktreeCreationChanged,
 }
 
 /// Controls which types of items should be made visible in the project panel
@@ -1638,12 +1568,9 @@ pub struct Workspace {
     bounds_save_task_queued: Option<Task<()>>,
     on_prompt_for_new_path: Option<PromptForNewPath>,
     on_prompt_for_open_path: Option<PromptForOpenPath>,
-    terminal_provider: Option<Box<dyn TerminalProvider>>,
-    debugger_provider: Option<Arc<dyn DebuggerProvider>>,
     serializable_items_tx: UnboundedSender<Box<dyn SerializableItemHandle>>,
     _items_serializer: Task<Result<()>>,
     session_id: Option<String>,
-    scheduled_tasks: Vec<Task<()>>,
     last_open_dock_positions: Vec<DockPosition>,
     removing: bool,
     open_in_dev_container: bool,
@@ -1658,7 +1585,6 @@ pub struct Workspace {
     /// use this instead of going through the `multi_workspace` field to avoid
     /// reading it as we might end up in a double lease otherwise.
     active_workspace_id: Option<Rc<Cell<EntityId>>>,
-    active_worktree_creation: ActiveWorktreeCreation,
     deferred_save_items: Vec<Box<dyn WeakItemHandle>>,
     persisted_recent_navigation_history: Vec<PathBuf>,
     last_active_project_path: Option<ProjectPath>,
@@ -1873,18 +1799,6 @@ impl Workspace {
         })
         .detach();
 
-        cx.subscribe_in(
-            &project.read(cx).breakpoint_store(),
-            window,
-            |workspace, _, event, window, cx| match event {
-                BreakpointStoreEvent::BreakpointsUpdated(_, _)
-                | BreakpointStoreEvent::BreakpointsCleared(_) => {
-                    workspace.serialize_workspace(window, cx);
-                }
-                BreakpointStoreEvent::SetDebugLine | BreakpointStoreEvent::ClearDebugLines => {}
-            },
-        )
-        .detach();
         if let Some(toolchain_store) = project.read(cx).toolchain_store() {
             cx.subscribe_in(
                 &toolchain_store,
@@ -1981,10 +1895,8 @@ impl Workspace {
         let left_dock = Dock::new(DockPosition::Left, modal_layer.clone(), window, cx);
         let bottom_dock = Dock::new(DockPosition::Bottom, modal_layer.clone(), window, cx);
         let right_dock = Dock::new(DockPosition::Right, modal_layer.clone(), window, cx);
-        let tools_workspace = cx.weak_entity();
         let tools = cx.new(|cx| {
             WorkspaceTools::new(
-                tools_workspace,
                 [left_dock.clone(), bottom_dock.clone(), right_dock.clone()],
                 cx,
             )
@@ -2157,19 +2069,15 @@ impl Workspace {
             bounds_save_task_queued: None,
             on_prompt_for_new_path: None,
             on_prompt_for_open_path: None,
-            terminal_provider: None,
-            debugger_provider: None,
             serializable_items_tx,
             _items_serializer,
             session_id: Some(session_id),
 
-            scheduled_tasks: Vec::new(),
             last_open_dock_positions: Vec::new(),
             removing: false,
             sidebar_focus_handle: None,
             multi_workspace,
             active_workspace_id: None,
-            active_worktree_creation: ActiveWorktreeCreation::default(),
             open_in_dev_container: false,
             _dev_container_task: None,
             deferred_save_items: Vec::new(),
@@ -2585,49 +2493,6 @@ impl Workspace {
         .map(|(position, _)| position)
     }
 
-    pub fn active_worktree_creation(&self) -> &ActiveWorktreeCreation {
-        &self.active_worktree_creation
-    }
-
-    pub fn set_active_worktree_creation(
-        &mut self,
-        label: Option<SharedString>,
-        is_switch: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.active_worktree_creation.label = label;
-        self.active_worktree_creation.is_switch = is_switch;
-        cx.emit(Event::WorktreeCreationChanged);
-        cx.notify();
-    }
-
-    /// Captures the current workspace state for restoring after a worktree switch.
-    /// This includes dock layout, open file paths, and the active file path.
-    pub fn capture_state_for_worktree_switch(
-        &self,
-        window: &Window,
-        fallback_focused_dock: Option<DockPosition>,
-        cx: &App,
-    ) -> PreviousWorkspaceState {
-        let dock_structure = self.capture_dock_state(window, cx);
-        let open_file_paths = self.open_item_abs_paths(cx);
-        let active_file_path = self
-            .active_item(cx)
-            .and_then(|item| item.project_path(cx))
-            .and_then(|pp| self.project().read(cx).absolute_path(&pp, cx));
-
-        let focused_dock = self
-            .focused_dock_position(window, cx)
-            .or(fallback_focused_dock);
-
-        PreviousWorkspaceState {
-            dock_structure,
-            open_file_paths,
-            active_file_path,
-            focused_dock,
-        }
-    }
-
     pub fn open_item_abs_paths(&self, cx: &App) -> Vec<PathBuf> {
         self.items(cx)
             .filter_map(|item| {
@@ -2915,12 +2780,6 @@ impl Workspace {
 
     pub fn tools(&self) -> &Entity<WorkspaceTools> {
         &self.tools
-    }
-
-    pub fn tools_visible_in_titlebar(&self, cx: &App) -> bool {
-        !self.right_dock.read(cx).is_open()
-            || self.zoomed_position == Some(DockPosition::Right)
-            || self.expanded_dock_position(cx) == Some(DockPosition::Right)
     }
 
     pub fn add_transient_status(&mut self, view: AnyView, cx: &mut Context<Self>) {
@@ -3478,14 +3337,6 @@ impl Workspace {
         self.on_prompt_for_open_path = Some(prompt)
     }
 
-    pub fn set_terminal_provider(&mut self, provider: impl TerminalProvider + 'static) {
-        self.terminal_provider = Some(Box::new(provider));
-    }
-
-    pub fn set_debugger_provider(&mut self, provider: impl DebuggerProvider + 'static) {
-        self.debugger_provider = Some(Arc::new(provider));
-    }
-
     pub fn set_open_in_dev_container(&mut self, value: bool) {
         self.open_in_dev_container = value;
     }
@@ -3496,10 +3347,6 @@ impl Workspace {
 
     pub fn set_dev_container_task(&mut self, task: Task<Result<()>>) {
         self._dev_container_task = Some(task);
-    }
-
-    pub fn debugger_provider(&self) -> Option<Arc<dyn DebuggerProvider>> {
-        self.debugger_provider.clone()
     }
 
     pub fn prompt_for_open_path(
@@ -4113,6 +3960,23 @@ impl Workspace {
         })
     }
 
+    fn is_replaceable_on_project_open(&self, cx: &App) -> bool {
+        self.project.read(cx).visible_worktrees(cx).next().is_none() && !self.has_panel_sessions(cx)
+    }
+
+    fn has_panel_sessions(&self, cx: &App) -> bool {
+        self.all_docks()
+            .iter()
+            .any(|dock| dock.read(cx).keeps_workspace_open(cx))
+    }
+
+    fn has_ungrouped_sessions(&self, cx: &App) -> bool {
+        let project = self.project.read(cx);
+        project.is_local()
+            && project.visible_worktrees(cx).next().is_none()
+            && self.has_panel_sessions(cx)
+    }
+
     pub fn open_workspace_for_paths(
         &mut self,
         // replace_current_window: bool,
@@ -4126,7 +3990,8 @@ impl Workspace {
         let has_worktree = self.project.read(cx).worktrees(cx).next().is_some();
         let has_dirty_items = self.items(cx).any(|item| item.is_dirty(cx));
 
-        let workspace_is_empty = !is_remote && !has_worktree && !has_dirty_items;
+        let workspace_is_empty =
+            !is_remote && !has_worktree && !has_dirty_items && !self.has_panel_sessions(cx);
         if workspace_is_empty {
             open_mode = OpenMode::Activate;
         }
@@ -4397,6 +4262,20 @@ impl Workspace {
         );
         cx.spawn_in(window, async move |this, cx| {
             if let Some(paths) = paths.await.log_err().flatten() {
+                let ungrouped_window = this.read_with(cx, |workspace, cx| {
+                    workspace
+                        .multi_workspace()
+                        .filter(|_| workspace.has_ungrouped_sessions(cx))
+                        .and_then(WeakEntity::upgrade)
+                })?;
+                if let Some(multi_workspace) = ungrouped_window {
+                    multi_workspace
+                        .update_in(cx, |multi_workspace, window, cx| {
+                            multi_workspace.open_project(paths, OpenMode::Activate, window, cx)
+                        })?
+                        .await?;
+                    return anyhow::Ok(());
+                }
                 let results = this
                     .update_in(cx, |this, window, cx| {
                         this.open_paths(
@@ -7929,12 +7808,6 @@ impl Workspace {
                         .all_serialized_bookmarks(cx)
                 });
 
-                let breakpoints = self.project.update(cx, |project, cx| {
-                    project
-                        .breakpoint_store()
-                        .read(cx)
-                        .all_source_breakpoints(cx)
-                });
                 let user_toolchains = self
                     .project
                     .read(cx)
@@ -7962,7 +7835,6 @@ impl Workspace {
                     centered_layout: self.centered_layout,
                     session_id: self.session_id.clone(),
                     bookmarks,
-                    breakpoints,
                     window_id: Some(window.window_handle().window_id().as_u64()),
                     user_toolchains,
                     recent_navigation_history,
@@ -8130,7 +8002,9 @@ impl Workspace {
 
                     if let Some(active_pane) = active_pane {
                         workspace.set_active_pane(&active_pane, window, cx);
-                        cx.focus_self(window);
+                        if workspace.owns_window_chrome() {
+                            cx.focus_self(window);
+                        }
                     } else {
                         workspace.set_active_pane(&workspace.center.first_pane(), window, cx);
                     }
@@ -8162,17 +8036,6 @@ impl Workspace {
                 })
                 .await
                 .log_err();
-
-            let _ = project
-                .update(cx, |project, cx| {
-                    project
-                        .breakpoint_store()
-                        .update(cx, |breakpoint_store, cx| {
-                            breakpoint_store
-                                .with_serialized_breakpoints(serialized_workspace.breakpoints, cx)
-                        })
-                })
-                .await;
 
             // Clean up all the items that have _not_ been loaded. Our ItemIds aren't stable. That means
             // after loading the items, we might have different items and in order to avoid
@@ -8215,30 +8078,6 @@ impl Workspace {
         let mut context = KeyContext::new_with_defaults();
         context.add("Workspace");
         context.set("keyboard_layout", cx.keyboard_layout().name().to_string());
-        if let Some(status) = self
-            .debugger_provider
-            .as_ref()
-            .and_then(|provider| provider.active_thread_state(cx))
-        {
-            match status {
-                ThreadStatus::Running | ThreadStatus::Stepping => {
-                    context.add("debugger_running");
-                }
-                ThreadStatus::Stopped => context.add("debugger_stopped"),
-                ThreadStatus::Exited | ThreadStatus::Ended => {}
-            }
-            // A coarse "there is a live debug session" flag (running, stepping,
-            // or stopped at a breakpoint) used to gate debugger controls like
-            // step/pause/stop. Distinct from `debugger_running`, which is only
-            // true while the program is actually executing.
-            if matches!(
-                status,
-                ThreadStatus::Running | ThreadStatus::Stepping | ThreadStatus::Stopped
-            ) {
-                context.add("debugger_session");
-            }
-        }
-
         if self.left_dock.read(cx).is_open() {
             if let Some(active_panel) = self.left_dock.read(cx).active_panel() {
                 context.set("left_dock", active_panel.panel_key());
@@ -8409,11 +8248,11 @@ impl Workspace {
                     workspace.toggle_dock(DockPosition::Right, window, cx);
                 },
             ))
-            .on_action(cx.listener(
-                |workspace: &mut Workspace, _: &ToggleBottomDock, window, cx| {
+            .when(self.bottom_dock.read(cx).panels_len() > 0, |this| {
+                this.on_action(cx.listener(|workspace, _: &ToggleBottomDock, window, cx| {
                     workspace.toggle_dock(DockPosition::Bottom, window, cx);
-                },
-            ))
+                }))
+            })
             .on_action(cx.listener(
                 |workspace: &mut Workspace, _: &CloseActiveDock, window, cx| {
                     if !workspace.close_active_dock(window, cx) {
@@ -8728,6 +8567,10 @@ impl Workspace {
         self.modal_layer.read(cx).has_active_modal()
     }
 
+    pub fn can_focus_panel(&self, cx: &App) -> bool {
+        self.owns_window_chrome() && !self.modal_layer.read(cx).has_active_modal()
+    }
+
     pub fn active_modal<V: ManagedView + 'static>(&self, cx: &App) -> Option<Entity<V>> {
         self.modal_layer.read(cx).active_modal()
     }
@@ -8924,9 +8767,6 @@ impl Workspace {
             .flex_col()
             .overflow_hidden()
             .flex_none()
-            .when(position == DockPosition::Right && dock_is_open, |this| {
-                this.child(self.tools.clone())
-            })
             .child(div().flex_1().min_h_0().w_full().child(dock.clone()))
             .children(leader_border);
 
@@ -10630,9 +10470,26 @@ pub async fn apply_restored_multiworkspace_state(
     let MultiWorkspaceState {
         sidebar_open,
         project_groups,
+        ungrouped_workspace_ids,
         sidebar_state,
         ..
     } = state;
+
+    for &id in ungrouped_workspace_ids {
+        let restore = window_handle.update(cx, |multi_workspace, _, cx| {
+            if multi_workspace
+                .workspaces()
+                .any(|workspace| workspace.read(cx).database_id() == Some(id))
+            {
+                return None;
+            }
+            let app_state = multi_workspace.workspace().read(cx).app_state().clone();
+            Some(open_workspace_by_id(id, app_state, Some(window_handle), cx))
+        });
+        if let Some(task) = restore.log_err().flatten() {
+            task.await.log_err();
+        }
+    }
 
     if !project_groups.is_empty() {
         // Resolve linked worktree paths to their main repo paths so
@@ -19736,70 +19593,74 @@ mod tests {
 
     #[gpui::test]
     async fn test_toggle_theme_mode_persists_and_updates_active_theme(cx: &mut TestAppContext) {
-        use settings::{ThemeName, ThemeSelection};
-        use theme::SystemAppearance;
-        use zed_actions::theme::ToggleMode;
+        use settings::{DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, ThemeName, ThemeSelection};
+        use theme::{Appearance, ThemeRegistry};
 
         init_test(cx);
+        cx.update(|cx| {
+            theme_settings::load_user_theme(
+                &ThemeRegistry::global(cx),
+                include_bytes!("../../../assets/themes/claude/claude.json"),
+            )
+            .unwrap();
+            theme_settings::reload_theme(cx);
+        });
 
         let fs = FakeFs::new(cx.executor());
         let settings_fs: Arc<dyn fs::Fs> = fs.clone();
-
         fs.insert_tree(path!("/root"), json!({ "file.rs": "fn main() {}\n" }))
             .await;
 
-        // Build a test project and workspace view so the test can invoke
-        // the workspace action handler the same way the UI would.
-        let project = Project::test(fs.clone(), [path!("/root").as_ref()], cx).await;
-        let (workspace, cx) =
-            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+        cx.update(|cx| {
+            settings::update_settings_file_with_completion(
+                settings_fs.clone(),
+                cx,
+                |settings, _| {
+                    settings.theme.theme = Some(ThemeSelection::Static(ThemeName(
+                        DEFAULT_LIGHT_THEME.into(),
+                    )));
+                },
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap();
 
-        // Seed the settings file with a plain static light theme so the
-        // first toggle always starts from a known persisted state.
-        workspace.update_in(cx, |_workspace, _window, cx| {
-            *SystemAppearance::global_mut(cx) = SystemAppearance(theme::Appearance::Light);
-            settings::update_settings_file(settings_fs.clone(), cx, |settings, _cx| {
-                settings.theme.theme = Some(ThemeSelection::Static(ThemeName("One Light".into())));
+        let project = Project::test(fs, [path!("/root").as_ref()], cx).await;
+        let (_, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let saved_theme = async || {
+            let settings_text = SettingsStore::load_settings(&settings_fs).await.unwrap();
+            let parsed: serde_json::Value =
+                settings::parse_json_with_comments(&settings_text).unwrap();
+            parsed["theme"].clone()
+        };
+
+        assert_eq!(saved_theme().await, json!(DEFAULT_LIGHT_THEME));
+        cx.read(|cx| {
+            assert_eq!(ThemeSettings::get_global(cx).theme.mode(), None);
+            assert_eq!(cx.theme().name.as_ref(), DEFAULT_LIGHT_THEME);
+            assert_eq!(cx.theme().appearance(), Appearance::Light);
+        });
+
+        for (mode, appearance, theme_name) in [
+            ("dark", Appearance::Dark, DEFAULT_DARK_THEME),
+            ("light", Appearance::Light, DEFAULT_LIGHT_THEME),
+        ] {
+            cx.dispatch_action(ToggleMode);
+            assert_eq!(
+                saved_theme().await,
+                json!({
+                    "mode": mode,
+                    "light": DEFAULT_LIGHT_THEME,
+                    "dark": DEFAULT_DARK_THEME,
+                }),
+            );
+            cx.read(|cx| {
+                assert_eq!(cx.theme().name.as_ref(), theme_name);
+                assert_eq!(cx.theme().appearance(), appearance);
             });
-        });
-        cx.executor().advance_clock(Duration::from_millis(200));
-        cx.run_until_parked();
-
-        // Confirm the initial persisted settings contain the static theme
-        // we just wrote before any toggling happens.
-        let settings_text = SettingsStore::load_settings(&settings_fs).await.unwrap();
-        assert!(settings_text.contains(r#""theme": "One Light""#));
-
-        // Toggle once. This should migrate the persisted theme settings
-        // into light/dark slots and enable system mode.
-        workspace.update_in(cx, |workspace, window, cx| {
-            workspace.toggle_theme_mode(&ToggleMode, window, cx);
-        });
-        cx.executor().advance_clock(Duration::from_millis(200));
-        cx.run_until_parked();
-
-        // 1. Static -> Dynamic
-        // this assertion checks theme changed from static to dynamic.
-        let settings_text = SettingsStore::load_settings(&settings_fs).await.unwrap();
-        let parsed: serde_json::Value = settings::parse_json_with_comments(&settings_text).unwrap();
-        assert_eq!(
-            parsed["theme"],
-            serde_json::json!({
-                "mode": "system",
-                "light": "One Light",
-                "dark": "One Dark"
-            })
-        );
-
-        // 2. Toggle again, suppose it will change the mode to light
-        workspace.update_in(cx, |workspace, window, cx| {
-            workspace.toggle_theme_mode(&ToggleMode, window, cx);
-        });
-        cx.executor().advance_clock(Duration::from_millis(200));
-        cx.run_until_parked();
-
-        let settings_text = SettingsStore::load_settings(&settings_fs).await.unwrap();
-        assert!(settings_text.contains(r#""mode": "light""#));
+        }
     }
 
     fn dirty_project_item(id: u64, path: &str, cx: &mut App) -> Entity<TestProjectItem> {
@@ -20974,6 +20835,11 @@ mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
         let workspace =
             multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+
+        cx.dispatch_action(ToggleBottomDock);
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(!workspace.bottom_dock().read(cx).is_open());
+        });
 
         let (zoomed_panel, sibling_panel) = workspace.update_in(cx, |workspace, window, cx| {
             workspace.register_action(|workspace, _: &ToggleSecondTestPanel, window, cx| {

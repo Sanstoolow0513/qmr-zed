@@ -15,9 +15,8 @@ use collections::{BTreeMap, BTreeSet, FxHashSet, HashMap, HashSet, btree_map};
 pub use extension::ExtensionManifest;
 use extension::extension_builder::{CompileExtensionOptions, ExtensionBuilder};
 use extension::{
-    ExtensionDebugAdapterProviderProxy, ExtensionEvents, ExtensionGrammarProxy, ExtensionHostProxy,
-    ExtensionLanguageProxy, ExtensionLanguageServerProxy, ExtensionSnippetProxy,
-    ExtensionThemeProxy,
+    ExtensionEvents, ExtensionGrammarProxy, ExtensionHostProxy, ExtensionLanguageProxy,
+    ExtensionLanguageServerProxy, ExtensionSnippetProxy, ExtensionThemeProxy,
 };
 use fs::{Fs, RemoveOptions, RenameOptions};
 use futures::future::{Shared, join_all};
@@ -40,7 +39,7 @@ use language::{
     QueryFileContents, QueryFiles, Rope,
 };
 use node_runtime::NodeRuntime;
-use project::{ContextProviderWithTasks, Project};
+use project::Project;
 use release_channel::ReleaseChannel;
 use remote::{ConnectionState, RemoteClient, RemoteClientEvent};
 use semver::Version;
@@ -57,7 +56,6 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use task::TaskTemplates;
 use url::Url;
 use util::{
     PathExt, ResultExt,
@@ -1410,13 +1408,6 @@ impl ExtensionStore {
                     ));
                 }
             }
-
-            for adapter in extension.manifest.debug_adapters.keys() {
-                self.proxy.unregister_debug_adapter(adapter.clone());
-            }
-            for locator in extension.manifest.debug_locators.keys() {
-                self.proxy.unregister_debug_locator(locator.clone());
-            }
         }
 
         self.wasm_extensions
@@ -1683,28 +1674,6 @@ impl ExtensionStore {
                                 language.clone(),
                             );
                         }
-                    }
-
-                    for (debug_adapter, meta) in &manifest.debug_adapters {
-                        let mut path = root_dir.clone();
-                        path.push(Path::new(manifest.id.as_ref()));
-                        if let Some(schema_path) = &meta.schema_path {
-                            path.push(schema_path);
-                        } else {
-                            path.push("debug_adapter_schemas");
-                            path.push(Path::new(debug_adapter.as_ref()).with_extension("json"));
-                        }
-
-                        this.proxy.register_debug_adapter(
-                            extension.clone(),
-                            debug_adapter.clone(),
-                            &path,
-                        );
-                    }
-
-                    for debug_adapter in manifest.debug_locators.keys() {
-                        this.proxy
-                            .register_debug_locator(extension.clone(), debug_adapter.clone());
                     }
                 }
 
@@ -1977,22 +1946,6 @@ impl ExtensionStore {
                     fs.copy_file(
                         &src_dir.join(language_path).join(CONFIG_TOML),
                         &tmp_dir.join(language_path).join(CONFIG_TOML),
-                        fs::CopyOptions::default(),
-                    )
-                    .await?
-                }
-            }
-
-            for (adapter_name, meta) in loaded_extension.manifest.debug_adapters.iter() {
-                let schema_path = extension::build_debug_adapter_schema_path(adapter_name, meta)?;
-
-                if fs.is_file(&src_dir.join(&schema_path)).await {
-                    if let Some(parent) = schema_path.parent() {
-                        fs.create_dir(&tmp_dir.join(parent)).await?
-                    }
-                    fs.copy_file(
-                        &src_dir.join(&schema_path),
-                        &tmp_dir.join(&schema_path),
                         fs::CopyOptions::default(),
                     )
                     .await?
@@ -2353,29 +2306,13 @@ async fn load_plugin_language(
             LanguageConfig::from_toml(&contents).map_err(anyhow::Error::from)
         }
     };
-    let context_provider = {
-        let fs = fs.clone();
-        let tasks_path = language_path.join(TaskTemplates::FILE_NAME);
-        async move {
-            fs.load(&tasks_path).await.ok().and_then(|contents| {
-                serde_json_lenient::from_str(&contents)
-                    .log_err()
-                    .map(|definitions| {
-                        Arc::new(ContextProviderWithTasks::new(definitions)) as Arc<_>
-                    })
-            })
-        }
-    };
-    let (config, queries, context_provider) = futures::try_join!(
-        config,
-        async move { Ok(load_plugin_queries(fs, &language_path, query_files).await) },
-        async move { Ok(context_provider.await) }
-    )?;
+    let (config, queries) = futures::try_join!(config, async move {
+        Ok(load_plugin_queries(fs, &language_path, query_files).await)
+    },)?;
 
     Ok(LoadedLanguage {
         config,
         queries,
-        context_provider,
         toolchain_provider: None,
         manifest_name: None,
     })

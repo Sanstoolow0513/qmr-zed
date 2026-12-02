@@ -1,10 +1,12 @@
 use gpui::{EventEmitter, FocusHandle, Focusable, Modifiers, ModifiersChangedEvent, ScrollHandle};
-use terminal_view::terminal_metadata_store::TerminalMetadata;
+use terminal_view::{
+    terminal_metadata_store::TerminalMetadata, workspace_terminal_panel::TerminalId,
+};
 use ui::prelude::*;
 use zed_actions::workspace_sidebar::ToggleTerminalSwitcher;
 
 pub(crate) enum TerminalSwitcherEvent {
-    Confirmed(TerminalMetadata),
+    Confirmed(TerminalId),
     Dismissed,
 }
 
@@ -64,7 +66,7 @@ impl TerminalSwitcher {
 
     fn confirm(&mut self, cx: &mut Context<Self>) {
         if let Some(entry) = self.entries.get(self.selected) {
-            cx.emit(TerminalSwitcherEvent::Confirmed(entry.clone()));
+            cx.emit(TerminalSwitcherEvent::Confirmed(entry.terminal_id));
         } else {
             cx.emit(TerminalSwitcherEvent::Dismissed);
         }
@@ -116,11 +118,11 @@ impl Render for TerminalSwitcher {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll_handle)
                     .children(self.entries.iter().enumerate().map(|(index, metadata)| {
-                        let project = project::ProjectGroupKey::from_worktree_paths(
+                        let key = project::ProjectGroupKey::from_worktree_paths(
                             &metadata.worktree_paths,
                             metadata.remote_connection.clone(),
-                        )
-                        .display_name(&std::collections::HashMap::new());
+                        );
+                        let project = super::terminal_group_name(&key, cx);
                         h_flex()
                             .id(("terminal", index))
                             .p_2()

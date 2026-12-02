@@ -98,7 +98,7 @@ If you chose the JetBrains keymap during onboarding, most of your shortcuts shou
 | Rename Symbol                 | {#kb:jetbrains editor::Rename}                                                                        |
 | Reformat Code                 | {#kb:jetbrains editor::Format}                                                                        |
 | Toggle Project Panel          | {#kb:jetbrains project_panel::ToggleFocus}                                                            |
-| Toggle Terminal               | {#kb:jetbrains terminal_panel::Toggle}                                                                |
+| Toggle Terminal               | {#kb:jetbrains workspace_terminal::Toggle}                                                            |
 | Duplicate Line                | {#kb:jetbrains editor::DuplicateSelection}                                                            |
 | Delete Line                   | {#kb:jetbrains editor::DeleteLine}                                                                    |
 | Move Line Up/Down             | {#kb:jetbrains editor::MoveLineUp} / {#kb:jetbrains editor::MoveLineDown}                             |
@@ -107,17 +107,13 @@ If you chose the JetBrains keymap during onboarding, most of your shortcuts shou
 | Select by subword             | {#kb:jetbrains editor::SelectToPreviousSubwordStart} / {#kb:jetbrains editor::SelectToNextSubwordEnd} |
 | Comment Line                  | {#kb:jetbrains editor::ToggleComments}                                                                |
 | Go Back / Forward             | {#kb:jetbrains pane::GoBack} / {#kb:jetbrains pane::GoForward}                                        |
-| Toggle Breakpoint             | {#kb:jetbrains editor::ToggleBreakpoint}                                                              |
 
 ### Different Keybindings (WebStorm → Zed)
 
-| Action                 | WebStorm    | Zed (JetBrains keymap)   |
-| ---------------------- | ----------- | ------------------------ |
-| File Structure         | `Cmd + F12` | `Cmd + F12` (outline)    |
-| Navigate to Next Error | `F2`        | `F2`                     |
-| Run                    | `Ctrl + R`  | `Ctrl + Alt + R` (tasks) |
-| Debug                  | `Ctrl + D`  | `Alt + Shift + F9`       |
-| Stop                   | `Cmd + F2`  | `Ctrl + F2`              |
+| Action                 | WebStorm    | Zed (JetBrains keymap) |
+| ---------------------- | ----------- | ---------------------- |
+| File Structure         | `Cmd + F12` | `Cmd + F12` (outline)  |
+| Navigate to Next Error | `F2`        | `F2`                   |
 
 ### Unique to Zed
 
@@ -186,38 +182,14 @@ Zed takes a different approach: a project is just a folder. There's no setup wiz
 
 What this means in practice:
 
-- Run configurations aren't a thing. Define reusable commands in `tasks.json` instead. Note that your existing `.idea/` configurations won't carry over—you'll set up the ones you need fresh.
+- Keep reusable commands from WebStorm run configurations in your project scripts.
 - npm scripts live in the terminal. Run `npm run dev`, `pnpm build`, or `yarn test` directly—there's no dedicated npm panel.
 - No framework detection. Zed treats React, Angular, Vue, and vanilla JS/TS the same way.
 
 **How to adapt:**
 
 - Create a `.zed/settings.json` in your project root for project-specific settings
-- Define common commands in `tasks.json` (open via Command Palette: {#action zed::OpenTasks}):
-
-```json
-[
-  {
-    "label": "dev",
-    "command": "npm run dev"
-  },
-  {
-    "label": "build",
-    "command": "npm run build"
-  },
-  {
-    "label": "test",
-    "command": "npm test"
-  },
-  {
-    "label": "test current file",
-    "command": "npm test -- $ZED_FILE"
-  }
-]
-```
-
-- Use {#kb:jetbrains task::Spawn} to run tasks quickly
-- Lean on your terminal ({#kb:jetbrains terminal_panel::Toggle}) for anything tasks don't cover
+- Open the workspace terminal with {#kb:jetbrains workspace_terminal::Toggle} and run scripts such as `npm run dev`, `npm run build`, or `npm test`.
 
 ### No Framework Integration
 
@@ -242,77 +214,17 @@ WebStorm organizes auxiliary views into numbered tool windows. Zed uses a simila
 | -------------------- | -------------- | ------------------------------------------ |
 | Project              | Project Panel  | {#kb:jetbrains project_panel::ToggleFocus} |
 | Git                  | Git Panel      | {#kb:jetbrains git_panel::ToggleFocus}     |
-| Terminal             | Terminal Panel | {#kb:jetbrains terminal_panel::Toggle}     |
+| Terminal             | Terminal Panel | {#kb:jetbrains workspace_terminal::Toggle} |
 | Structure            | Outline Panel  | {#kb:jetbrains outline_panel::ToggleFocus} |
 | Problems             | Diagnostics    | {#kb:jetbrains diagnostics::Deploy}        |
-| Debug                | Debug Panel    | {#kb:jetbrains debug_panel::ToggleFocus}   |
 
 Zed has three dock positions: left, bottom, and right. Panels can be moved between docks by dragging or through settings.
 
 Note that there's no dedicated npm tool window in Zed. Use the terminal or define tasks for your common npm scripts.
 
-### Debugging
+## Running tests
 
-Both WebStorm and Zed offer integrated debugging for JavaScript and TypeScript:
-
-- Zed uses `vscode-js-debug` (the same debug adapter that VS Code uses)
-- Set breakpoints with {#kb:jetbrains editor::ToggleBreakpoint}
-- Start debugging with {#kb:jetbrains debugger::Start}
-- Step through code with {#kb:jetbrains debugger::StepInto} (step into), {#kb:jetbrains debugger::StepOver} (step over), {#kb:jetbrains debugger::StepOut} (step out)
-- Continue execution with {#kb:jetbrains debugger::Continue}
-
-Zed can debug:
-
-- Node.js applications and scripts
-- Chrome/browser JavaScript
-- Jest, Mocha, Vitest, and other test frameworks
-- Next.js (both server and client-side)
-
-For more control, create a `.zed/debug.json` file:
-
-```json
-[
-  {
-    "label": "Debug Current File",
-    "adapter": "JavaScript",
-    "program": "$ZED_FILE",
-    "request": "launch"
-  },
-  {
-    "label": "Debug Node Server",
-    "adapter": "JavaScript",
-    "request": "launch",
-    "program": "${workspaceFolder}/src/server.js"
-  },
-  {
-    "label": "Attach to Chrome",
-    "adapter": "JavaScript",
-    "request": "attach",
-    "port": 9222
-  }
-]
-```
-
-Zed also recognizes `.vscode/launch.json` configurations, so existing VS Code debug setups often work out of the box.
-
-### Running Tests
-
-WebStorm has a dedicated test runner with a visual interface showing pass/fail status for each test. Zed provides test running through:
-
-- **Gutter icons** — Click the play button next to test functions or describe blocks
-- **Tasks** — Define test commands in `tasks.json`
-- **Terminal** — Run `npm test`, `jest`, `vitest`, etc. directly
-
-Zed supports auto-detection for common test frameworks:
-
-- Jest
-- Mocha
-- Vitest
-- Jasmine
-- Bun test
-- Node.js test runner
-
-The test output appears in the terminal panel. For Jest, use `--verbose` for detailed output or `--watch` for continuous testing during development.
+Run the project’s test command in a [workspace terminal](../workspace-terminals.md).
 
 ### Extensions vs. Plugins
 
@@ -443,7 +355,6 @@ Now that you're set up, here are some resources to help you get the most out of 
 
 - [All Settings](../reference/all-settings.md) — Customize settings, themes, and editor behavior
 - [Key Bindings](../key-bindings.md) — Learn how to customize and extend your keymap
-- [Tasks](../tasks.md) — Set up build and run commands for your projects
 - [AI Features](../ai/overview.md) — Explore Zed's AI capabilities beyond code completion
 - [Collaboration](../collaboration/overview.md) — Share your projects and code together in real time
 - [JavaScript in Zed](../languages/javascript.md) — JavaScript-specific setup and configuration

@@ -8,14 +8,10 @@ use project::{ProjectPath, git_store::Repository};
 use workspace::Workspace;
 
 pub mod askpass_modal;
-pub mod created_worktrees;
 pub mod file_diff_view;
 pub mod notifications;
-pub mod worktree_names;
-pub mod worktree_picker;
-pub mod worktree_service;
 
-/// A type-erased picker view, e.g. for the title bar's branch popover.
+/// A type-erased picker view, e.g. for a project's branch popover.
 ///
 /// The concrete picker lives in a higher-level crate, which installs a
 /// builder via [`set_branch_picker_builder`]; keeping only this wrapper here

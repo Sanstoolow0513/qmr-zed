@@ -1,12 +1,15 @@
 #[cfg(test)]
 mod sidebar_tests;
+#[cfg(windows)]
+mod terminal_agents;
 mod terminal_switcher;
 use editor::Editor;
 use gpui::{
     AnyElement, App, Context, Decorations, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
-    ListState, Render, Subscription, TaskExt, WeakEntity, Window, prelude::*,
+    ListState, Render, Subscription, TaskExt, TextStyleRefinement, WeakEntity, Window, prelude::*,
 };
 use platform_title_bar::apply_title_bar_insets;
+use project::git_store::{GitStoreEvent, Repository, RepositoryEvent};
 use recent_projects::sidebar_recent_projects::SidebarRecentProjects;
 use remote::RemoteConnectionOptions;
 use serde::{Deserialize, Serialize};
@@ -44,18 +47,32 @@ enum Entry {
         key: ProjectGroupKey,
         title: SharedString,
         expanded: bool,
+        branch: Option<(Entity<Workspace>, Entity<Repository>, SharedString)>,
     },
-    Terminal {
-        key: ProjectGroupKey,
-        metadata: TerminalMetadata,
-        workspace: Option<Entity<Workspace>>,
-        notified: bool,
-    },
+    Terminal(SidebarTerminal),
 }
+
+#[derive(Clone, PartialEq)]
+struct SidebarTerminal {
+    key: ProjectGroupKey,
+    metadata: TerminalMetadata,
+    workspace: Option<Entity<Workspace>>,
+    notified: bool,
+}
+
+fn terminal_group_name(key: &ProjectGroupKey, cx: &App) -> SharedString {
+    if key.path_list().is_empty() {
+        i18n::text("Ungrouped", cx)
+    } else {
+        key.display_name(&HashMap::new())
+    }
+}
+
 impl Entry {
     fn key(&self) -> &ProjectGroupKey {
         match self {
-            Self::Project { key, .. } | Self::Terminal { key, .. } => key,
+            Self::Project { key, .. } => key,
+            Self::Terminal(terminal) => &terminal.key,
         }
     }
 }
@@ -75,7 +92,10 @@ pub struct Sidebar {
     width_set_by_user: bool,
     selection: Option<usize>,
     entries: Vec<Entry>,
+    terminals: Vec<SidebarTerminal>,
+    collapsed_transient_groups: HashSet<ProjectGroupKey>,
     list_state: ListState,
+    row_font: Option<(gpui::Font, Pixels)>,
     recent_projects_popover_handle: PopoverMenuHandle<SidebarRecentProjects>,
     observed: HashMap<EntityId, Subscription>,
     switcher: Option<Entity<TerminalSwitcher>>,
@@ -99,8 +119,14 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        #[cfg(windows)]
+        terminal_agents::AgentMonitor::observe_sidebar(cx);
         let filter_editor = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
+            editor.set_text_style_refinement(TextStyleRefinement {
+                font_size: Some(TextSize::Small.rems(cx).into()),
+                ..Default::default()
+            });
             editor.set_placeholder_text("Search projects and terminals…", window, cx);
             editor
         });
@@ -150,7 +176,10 @@ impl Sidebar {
             width_set_by_user: false,
             selection: None,
             entries: Vec::new(),
+            terminals: Vec::new(),
+            collapsed_transient_groups: HashSet::new(),
             list_state,
+            row_font: None,
             recent_projects_popover_handle: PopoverMenuHandle::default(),
             observed: HashMap::new(),
             switcher: None,
@@ -166,8 +195,8 @@ impl Sidebar {
         let Some(multi_workspace) = self.multi_workspace.upgrade() else {
             return;
         };
-        let groups = multi_workspace.read(cx).project_groups(cx);
-        let current = multi_workspace.read(cx).workspace();
+        let mut groups = multi_workspace.read(cx).project_groups(cx);
+        let current = multi_workspace.read(cx).workspace().clone();
         let active_workspace_terminal = Some((
             current.entity_id(),
             current
@@ -186,110 +215,230 @@ impl Sidebar {
         }
         let query = self.filter_editor.read(cx).text(cx).to_lowercase();
         let store = TerminalMetadataStore::global(cx);
+        for workspace in multi_workspace.read(cx).workspaces() {
+            let key = workspace.read(cx).project_group_key(cx);
+            if let Some(group) = groups.iter_mut().find(|group| group.key.matches(&key)) {
+                if !group.workspaces.contains(workspace) {
+                    group.workspaces.push(workspace.clone());
+                }
+            } else {
+                groups.push(workspace::ProjectGroup {
+                    expanded: !self.collapsed_transient_groups.contains(&key),
+                    key,
+                    workspaces: vec![workspace.clone()],
+                });
+            }
+        }
         let mut entries = Vec::new();
+        let mut all_terminals = Vec::new();
         let mut seen = HashSet::new();
         let mut observed = HashSet::new();
         for group in groups {
-            let title = group.key.display_name(&HashMap::new());
-            let host = group.key.host();
-            let mut terminals: Vec<_> = store
-                .read(cx)
-                .entries_for_main_worktree_path(group.key.path_list(), host.as_ref())
-                .cloned()
-                .collect();
-            let mut live = HashMap::new();
-            for workspace in &group.workspaces {
-                observed.insert(workspace.entity_id());
-                self.observed
-                    .entry(workspace.entity_id())
-                    .or_insert_with(|| {
-                        cx.observe(workspace, |_, _, cx| {
-                            Self::schedule_update_entries(cx);
-                        })
-                    });
-                if let Some(panel) = workspace.read(cx).panel::<WorkspaceTerminalPanel>(cx) {
-                    observed.insert(panel.entity_id());
-                    self.observed.entry(panel.entity_id()).or_insert_with(|| {
-                        cx.observe(&panel, |_, _, cx| {
-                            Self::schedule_update_entries(cx);
-                        })
-                    });
-                    for terminal in panel.read(cx).terminals(cx) {
-                        live.insert(terminal.id, (workspace.clone(), terminal.has_notification));
-                    }
-                    for metadata in &terminals {
-                        if panel.read(cx).has_pending_terminal(metadata.terminal_id) {
-                            live.insert(metadata.terminal_id, (workspace.clone(), false));
-                        }
-                    }
-                }
-                for terminal in store.read(cx).entries_for_path(
-                    &workspace
-                        .read(cx)
-                        .project()
-                        .read(cx)
-                        .worktree_paths(cx)
-                        .folder_path_list()
-                        .clone(),
-                    host.as_ref(),
-                ) {
-                    if !terminals
-                        .iter()
-                        .any(|entry| entry.terminal_id == terminal.terminal_id)
-                    {
-                        terminals.push(terminal.clone());
-                    }
-                }
-            }
-            terminals.sort_by_key(|terminal| std::cmp::Reverse(terminal.created_at));
+            let title = terminal_group_name(&group.key, cx);
+            let mut terminals = self.group_terminals(&group, &store, &mut observed, cx);
+            terminals.retain(|terminal| seen.insert(terminal.metadata.terminal_id));
+            terminals.sort_by_key(|terminal| std::cmp::Reverse(terminal.metadata.created_at));
+            all_terminals.extend(terminals.iter().cloned());
             let project_matches = query.is_empty() || title.to_lowercase().contains(&query);
             terminals.retain(|terminal| {
+                let terminal = &terminal.metadata;
                 project_matches
                     || terminal.display_title().to_lowercase().contains(&query)
+                    || terminal.title.to_lowercase().contains(&query)
                     || terminal
                         .folder_paths()
                         .ordered_paths()
                         .any(|path| path.to_string_lossy().to_lowercase().contains(&query))
             });
-            if !project_matches && terminals.is_empty() {
+            if (!project_matches || group.key.path_list().is_empty()) && terminals.is_empty() {
                 continue;
             }
+            let branch = multi_workspace
+                .read(cx)
+                .last_active_workspace_for_group(&group.key, cx)
+                .or_else(|| group.workspaces.first().cloned())
+                .filter(|_| !group.key.path_list().is_empty())
+                .and_then(|workspace| {
+                    let project = workspace.read(cx).project().read(cx);
+                    let repository = project.active_repository(cx).or_else(|| {
+                        project.visible_worktrees(cx).find_map(|worktree| {
+                            let path = project.project_path_for_absolute_path(
+                                &worktree.read(cx).abs_path(),
+                                cx,
+                            )?;
+                            project
+                                .git_store()
+                                .read(cx)
+                                .repository_and_path_for_project_path(&path, cx)
+                                .map(|(repo, _)| repo)
+                        })
+                    });
+                    let git_store = project.git_store().clone();
+                    observed.insert(git_store.entity_id());
+                    self.observed
+                        .entry(git_store.entity_id())
+                        .or_insert_with(|| {
+                            cx.subscribe(&git_store, |_, _, event, cx| {
+                                if matches!(
+                                    event,
+                                    GitStoreEvent::ActiveRepositoryChanged(_)
+                                        | GitStoreEvent::RepositoryAdded
+                                        | GitStoreEvent::RepositoryRemoved(_)
+                                        | GitStoreEvent::RepositoryUpdated(
+                                            _,
+                                            RepositoryEvent::HeadChanged
+                                                | RepositoryEvent::BranchListChanged,
+                                            _
+                                        )
+                                ) {
+                                    Self::schedule_update_entries(cx);
+                                }
+                            })
+                        });
+                    let repository = repository?;
+                    let repo = repository.read(cx);
+                    let name = repo
+                        .branch
+                        .as_ref()
+                        .map(|branch| branch.name().to_owned())
+                        .or_else(|| {
+                            repo.head_commit
+                                .as_ref()
+                                .map(|head| head.sha.chars().take(8).collect())
+                        })?;
+                    Some((workspace, repository, SharedString::from(name)))
+                });
             entries.push(Entry::Project {
+                branch,
                 key: group.key.clone(),
                 title,
                 expanded: group.expanded,
             });
             if group.expanded || !query.is_empty() {
-                for metadata in terminals {
-                    if !seen.insert(metadata.terminal_id) {
-                        continue;
-                    }
-                    let (workspace, notified) = live
-                        .get(&metadata.terminal_id)
-                        .map_or((None, false), |(workspace, notified)| {
-                            (Some(workspace.clone()), *notified)
-                        });
-                    entries.push(Entry::Terminal {
-                        key: group.key.clone(),
-                        metadata,
-                        workspace,
-                        notified,
-                    });
-                }
+                entries.extend(terminals.into_iter().map(Entry::Terminal));
             }
         }
+        self.terminals = all_terminals;
         self.observed.retain(|id, _| observed.contains(id));
+        #[cfg(windows)]
+        terminal_agents::AgentMonitor::watch_entries(
+            &entries,
+            multi_workspace.read(cx).sidebar_open(),
+            cx,
+        );
         if self.entries == entries && self.active_workspace_terminal == active_workspace_terminal {
             return;
         }
         self.active_workspace_terminal = active_workspace_terminal;
         self.selection = self.selection.filter(|index| *index < entries.len());
         let count = entries.len();
-        self.entries = entries;
         if self.list_state.item_count() != count {
             self.list_state.reset(count);
+        } else {
+            for (index, (old, new)) in self.entries.iter().zip(&entries).enumerate() {
+                let height_may_change = match (old, new) {
+                    (Entry::Project { .. }, Entry::Project { .. }) => false,
+                    (Entry::Terminal(old), Entry::Terminal(new)) => {
+                        old.metadata.title != new.metadata.title
+                            || old.metadata.custom_title != new.metadata.custom_title
+                    }
+                    _ => true,
+                };
+                if height_may_change {
+                    self.list_state.remeasure_items(index..index + 1);
+                }
+            }
         }
+        self.entries = entries;
         cx.notify();
+    }
+
+    fn group_terminals(
+        &mut self,
+        group: &workspace::ProjectGroup,
+        store: &Entity<TerminalMetadataStore>,
+        observed: &mut HashSet<EntityId>,
+        cx: &mut Context<Self>,
+    ) -> Vec<SidebarTerminal> {
+        let host = group.key.host();
+        let mut terminals: HashMap<_, _> = store
+            .read(cx)
+            .entries_for_main_worktree_path(group.key.path_list(), host.as_ref())
+            .map(|metadata| (metadata.terminal_id, metadata.clone()))
+            .collect();
+        let mut owners = HashMap::new();
+        for workspace in &group.workspaces {
+            observed.insert(workspace.entity_id());
+            self.observed
+                .entry(workspace.entity_id())
+                .or_insert_with(|| {
+                    cx.observe(workspace, |_, _, cx| {
+                        Self::schedule_update_entries(cx);
+                    })
+                });
+            let state = workspace.read(cx);
+            let panel = state.panel::<WorkspaceTerminalPanel>(cx);
+            let paths = state.project().read(cx).worktree_paths(cx);
+            for metadata in store
+                .read(cx)
+                .entries_for_path(paths.folder_path_list(), host.as_ref())
+            {
+                let id = metadata.terminal_id;
+                if group.key.path_list().is_empty() {
+                    let owns_saved = metadata.workspace_id.is_some()
+                        && metadata.workspace_id == state.database_id();
+                    let owns_live = panel.as_ref().is_some_and(|panel| {
+                        let panel = panel.read(cx);
+                        panel.has_terminal(id) || panel.has_pending_terminal(id)
+                    });
+                    if !owns_saved && !owns_live {
+                        continue;
+                    }
+                }
+                owners
+                    .entry(id)
+                    .or_insert_with(|| (workspace.clone(), false));
+                terminals.entry(id).or_insert_with(|| metadata.clone());
+            }
+            if let Some(panel) = panel {
+                observed.insert(panel.entity_id());
+                self.observed.entry(panel.entity_id()).or_insert_with(|| {
+                    cx.observe(&panel, |_, _, cx| {
+                        Self::schedule_update_entries(cx);
+                    })
+                });
+                for terminal in panel.read(cx).terminals(cx) {
+                    owners.insert(terminal.id, (workspace.clone(), terminal.has_notification));
+                    if let std::collections::hash_map::Entry::Vacant(entry) =
+                        terminals.entry(terminal.id)
+                        && let Some(metadata) = panel.read(cx).terminal_metadata(terminal.id, cx)
+                    {
+                        entry.insert(metadata);
+                    }
+                }
+                for metadata in terminals.values() {
+                    if panel.read(cx).has_pending_terminal(metadata.terminal_id) {
+                        owners.insert(metadata.terminal_id, (workspace.clone(), false));
+                    }
+                }
+            }
+        }
+        terminals
+            .into_values()
+            .map(|metadata| {
+                let (workspace, notified) = owners
+                    .remove(&metadata.terminal_id)
+                    .map_or((None, false), |(workspace, notified)| {
+                        (Some(workspace), notified)
+                    });
+                SidebarTerminal {
+                    key: group.key.clone(),
+                    workspace,
+                    notified,
+                    metadata,
+                }
+            })
+            .collect()
     }
 
     fn activate_entry(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -299,26 +448,26 @@ impl Sidebar {
         self.selection = Some(index);
         match entry {
             Entry::Project { key, .. } => self.open_group(key, false, window, cx),
-            Entry::Terminal {
-                key,
-                metadata,
-                workspace,
-                ..
-            } => {
-                if let Some(workspace) = workspace.or_else(|| {
-                    self.multi_workspace.upgrade().and_then(|multi_workspace| {
-                        multi_workspace.read(cx).workspace_for_paths(
-                            metadata.folder_paths(),
-                            metadata.remote_connection.as_ref(),
-                            cx,
-                        )
-                    })
-                }) {
-                    self.activate_terminal(workspace, metadata, window, cx);
-                } else {
-                    self.open_terminal_workspace(key, metadata, window, cx);
-                }
-            }
+            Entry::Terminal(terminal) => self.open_sidebar_terminal(terminal, window, cx),
+        }
+    }
+
+    fn open_sidebar_terminal(
+        &mut self,
+        terminal: SidebarTerminal,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let SidebarTerminal {
+            key,
+            metadata,
+            workspace,
+            ..
+        } = terminal;
+        if let Some(workspace) = workspace {
+            self.activate_terminal(workspace, metadata, window, cx);
+        } else if !metadata.folder_paths().is_empty() {
+            self.open_terminal_workspace(key, metadata, window, cx);
         }
     }
 
@@ -331,53 +480,15 @@ impl Sidebar {
     ) {
         if let Some(multi_workspace) = self.multi_workspace.upgrade() {
             multi_workspace.update(cx, |multi_workspace, cx| {
-                multi_workspace.activate(workspace.clone(), None, window, cx);
+                if multi_workspace.workspace() != &workspace {
+                    multi_workspace.activate(workspace.clone(), None, window, cx);
+                }
                 multi_workspace.retain_active_workspace(cx);
             });
         }
-        Self::with_terminal_panel(
-            workspace,
-            window,
-            cx,
-            move |panel, workspace, window, cx| {
-                panel.update(cx, |panel, cx| {
-                    panel.restore_terminal(metadata, true, Some(workspace), window, cx)
-                });
-            },
-        );
-    }
-
-    fn with_terminal_panel(
-        workspace: Entity<Workspace>,
-        window: &mut Window,
-        cx: &mut App,
-        callback: impl FnOnce(Entity<WorkspaceTerminalPanel>, &Workspace, &mut Window, &mut App)
-        + 'static,
-    ) {
-        if let Some(panel) = workspace.read(cx).panel::<WorkspaceTerminalPanel>(cx) {
-            workspace.update(cx, |workspace, cx| {
-                callback(panel, workspace, window, cx);
-                workspace.focus_panel::<WorkspaceTerminalPanel>(window, cx);
-            });
-            return;
-        }
-        let mut async_cx = window.to_async(cx);
-        cx.spawn(async move |_cx| {
-            let panel =
-                WorkspaceTerminalPanel::load(workspace.downgrade(), async_cx.clone()).await?;
-            workspace.update_in(&mut async_cx, |workspace, window, cx| {
-                let panel = workspace
-                    .panel::<WorkspaceTerminalPanel>(cx)
-                    .unwrap_or_else(|| {
-                        workspace.add_panel(panel.clone(), window, cx);
-                        panel
-                    });
-                callback(panel, workspace, window, cx);
-                workspace.focus_panel::<WorkspaceTerminalPanel>(window, cx);
-            })?;
-            anyhow::Ok(())
-        })
-        .detach_and_log_err(cx);
+        workspace.update(cx, |workspace, cx| {
+            WorkspaceTerminalPanel::open_saved_terminal(workspace, metadata, window, cx);
+        });
     }
 
     fn open_terminal_workspace(
@@ -468,10 +579,8 @@ impl Sidebar {
     }
 
     fn create_terminal(workspace: Entity<Workspace>, window: &mut Window, cx: &mut App) {
-        Self::with_terminal_panel(workspace, window, cx, |panel, workspace, window, cx| {
-            panel.update(cx, |panel, cx| {
-                panel.new_terminal(Some(workspace), window, cx)
-            })
+        workspace.update(cx, |workspace, cx| {
+            WorkspaceTerminalPanel::open_shell(workspace, None, false, window, cx);
         });
     }
 
@@ -500,11 +609,11 @@ impl Sidebar {
     }
 
     fn close_selected_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Entry::Terminal {
+        let Some(Entry::Terminal(SidebarTerminal {
             metadata,
             workspace,
             ..
-        }) = self
+        })) = self
             .selection
             .and_then(|index| self.entries.get(index))
             .cloned()
@@ -579,7 +688,7 @@ impl Sidebar {
         }
         let current = choices.iter().position(|(_, entry)| match entry {
             Entry::Project { key, .. } => *key == active_key,
-            Entry::Terminal { metadata, .. } => Some(metadata.terminal_id) == active_terminal,
+            Entry::Terminal(terminal) => Some(terminal.metadata.terminal_id) == active_terminal,
         });
         let index = current.map_or(if forward { 0 } else { choices.len() - 1 }, |index| {
             if forward {
@@ -604,21 +713,66 @@ impl Sidebar {
         };
         let selected = self.selection == Some(index);
         match entry {
-            Entry::Project { key, title, .. } => {
-                let expanded = !self.is_group_collapsed(&key, cx);
+            Entry::Project {
+                key,
+                title,
+                branch,
+                expanded,
+            } => {
                 let toggle_key = key.clone();
                 let new_key = key.clone();
                 let menu_key = key.clone();
+                let colors = cx.theme().colors();
+                let project_background = colors
+                    .panel_background
+                    .blend(colors.text_accent.opacity(0.12));
+                let project_text = colors.text.blend(colors.text_accent.opacity(0.55));
+                let branch = branch.map(|(workspace, repository, name)| {
+                    let workspace = workspace.downgrade();
+                    div()
+                        .debug_selector(|| format!("sidebar-project-branch-{index}"))
+                        .min_w_0()
+                        .max_w(relative(0.5))
+                        .child(
+                            PopoverMenu::new(("project-branch", index))
+                                .full_width(true)
+                                .menu(move |window, cx| {
+                                    git_ui_core::build_branch_picker(
+                                        workspace.clone(),
+                                        Some(repository.clone()),
+                                        window,
+                                        cx,
+                                    )
+                                })
+                                .trigger_with_tooltip(
+                                    Button::new(("project-branch-trigger", index), name.clone())
+                                        .full_width()
+                                        .truncate(true)
+                                        .start_icon(
+                                            Icon::new(IconName::GitBranch)
+                                                .size(IconSize::XSmall)
+                                                .color(Color::Muted),
+                                        )
+                                        .label_size(LabelSize::Small)
+                                        .color(Color::Muted),
+                                    Tooltip::text(name),
+                                ),
+                        )
+                });
                 h_flex()
                     .id(("project", index))
                     .px_1()
                     .py_1()
                     .gap_1()
                     .w_full()
-                    .when(selected, |this| {
-                        this.bg(cx.theme().colors().element_selected)
-                    })
-                    .hover(|this| this.bg(cx.theme().colors().ghost_element_hover))
+                    .border_b_1()
+                    .border_color(colors.border)
+                    .bg(project_background)
+                    .when_else(
+                        selected,
+                        |row| row.bg(colors.element_selected),
+                        |row| row.hover(|row| row.bg(colors.ghost_element_hover)),
+                    )
                     .child(
                         IconButton::new(
                             ("expand-project", index),
@@ -639,10 +793,23 @@ impl Sidebar {
                         .height(px(24.0).into()),
                     )
                     .child(
-                        div()
+                        h_flex()
                             .flex_1()
-                            .overflow_hidden()
-                            .child(Label::new(title).truncate()),
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .debug_selector(|| format!("sidebar-project-name-{index}"))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .child(
+                                        Label::new(title)
+                                            .color(Color::Custom(project_text))
+                                            .truncate(),
+                                    ),
+                            )
+                            .children(branch),
                     )
                     .child(
                         IconButton::new(("new-terminal", index), IconName::Plus)
@@ -656,7 +823,7 @@ impl Sidebar {
                             .render(window, cx)
                             .height(px(24.0).into()),
                     )
-                    .child(
+                    .children((!key.path_list().is_empty()).then(|| {
                         PopoverMenu::new(("project-menu", index))
                             .menu({
                                 let multi_workspace = self.multi_workspace.clone();
@@ -719,20 +886,20 @@ impl Sidebar {
                                     .width(px(24.0))
                                     .render(window, cx)
                                     .height(px(24.0).into()),
-                            ),
-                    )
+                            )
+                    }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.selection = Some(index);
                         this.open_group(key.clone(), false, window, cx);
                     }))
                     .into_any_element()
             }
-            Entry::Terminal {
+            Entry::Terminal(SidebarTerminal {
                 metadata,
                 workspace,
                 notified,
                 ..
-            } => {
+            }) => {
                 let active = workspace.as_ref().is_some_and(|workspace| {
                     self.multi_workspace
                         .upgrade()
@@ -745,31 +912,42 @@ impl Sidebar {
                     });
                 let close_metadata = metadata.clone();
                 let close_workspace = workspace;
+                let icon = IconName::Terminal;
+                #[cfg(windows)]
+                let icon = terminal_agents::AgentMonitor::icon_for(metadata.terminal_id, cx)
+                    .unwrap_or(icon);
                 h_flex()
                     .id(("terminal", index))
-                    .pl_5()
+                    .pl_6()
                     .pr_1()
                     .py_1()
                     .gap_2()
                     .w_full()
-                    .when(selected || active, |this| {
-                        this.bg(cx.theme().colors().ghost_element_selected)
-                    })
-                    .hover(|this| this.bg(cx.theme().colors().ghost_element_hover))
-                    .child(
-                        Icon::new(IconName::Terminal)
-                            .size(IconSize::Small)
-                            .color(if notified {
-                                Color::Accent
-                            } else {
-                                Color::Muted
-                            }),
+                    .when_else(
+                        selected || active,
+                        |row| row.bg(cx.theme().colors().ghost_element_selected),
+                        |row| row.hover(|row| row.bg(cx.theme().colors().ghost_element_hover)),
                     )
                     .child(
                         div()
-                            .flex_1()
-                            .overflow_hidden()
-                            .child(Label::new(metadata.display_title()).truncate()),
+                            .flex_none()
+                            .debug_selector(|| format!("sidebar-terminal-icon-{index}"))
+                            .child(Icon::new(icon).size(IconSize::Medium).color(if notified {
+                                Color::Accent
+                            } else {
+                                Color::Muted
+                            })),
+                    )
+                    .child(
+                        div().flex_1().min_w_0().overflow_hidden().child(
+                            Label::new(metadata.display_title())
+                                .color(if active || selected {
+                                    Color::Default
+                                } else {
+                                    Color::Muted
+                                })
+                                .line_clamp(2),
+                        ),
                     )
                     .child(
                         IconButton::new(("close-terminal", index), IconName::Close)
@@ -816,23 +994,22 @@ impl Sidebar {
             self.activate_entry(self.selection.unwrap_or(0), window, cx);
         }
     }
-    fn is_group_collapsed(&self, key: &ProjectGroupKey, cx: &App) -> bool {
-        self.multi_workspace
-            .upgrade()
-            .and_then(|mw| {
-                mw.read(cx)
-                    .group_state_by_key(key)
-                    .map(|state| !state.expanded)
-            })
-            .unwrap_or(false)
-    }
-    fn set_group_expanded(&self, key: &ProjectGroupKey, expanded: bool, cx: &mut Context<Self>) {
+    fn set_group_expanded(
+        &mut self,
+        key: &ProjectGroupKey,
+        expanded: bool,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(mw) = self.multi_workspace.upgrade() {
             mw.update(cx, |mw, cx| {
                 if let Some(state) = mw.group_state_by_key_mut(key) {
                     state.expanded = expanded;
+                    mw.serialize(cx);
+                } else if expanded {
+                    self.collapsed_transient_groups.remove(key);
+                } else {
+                    self.collapsed_transient_groups.insert(key.clone());
                 }
-                mw.serialize(cx);
             });
         }
     }
@@ -890,9 +1067,8 @@ impl Sidebar {
                         .when(has_query, |this| {
                             this.child(
                                 IconButton::new("clear_filter", IconName::Close)
-                                    .icon_size(IconSize::Medium)
-                                    .size(ButtonSize::Medium)
-                                    .width(px(28.0))
+                                    .icon_size(IconSize::XSmall)
+                                    .width(ButtonSize::Default.rems())
                                     .tooltip(Tooltip::localized_text("Clear Search"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.reset_filter_editor_text(window, cx);
@@ -987,9 +1163,8 @@ impl Sidebar {
                     IconName::ThreadsSidebarLeftOpen
                 };
                 IconButton::new("sidebar-close-toggle", icon)
-                    .icon_size(IconSize::Medium)
-                    .size(ButtonSize::Medium)
-                    .width(px(28.0))
+                    .icon_size(IconSize::XSmall)
+                    .width(ButtonSize::Default.rems())
                     .aria_label("Toggle Sidebar")
                     .tab_index(0isize)
                     .tooltip(Tooltip::element(move |_window, cx| {
@@ -1069,9 +1244,8 @@ impl Sidebar {
             })
             .trigger_with_tooltip(
                 IconButton::new("open-project", IconName::FolderAdd)
-                    .icon_size(IconSize::Medium)
-                    .size(ButtonSize::Medium)
-                    .width(px(28.0))
+                    .icon_size(IconSize::XSmall)
+                    .width(ButtonSize::Default.rems())
                     .aria_label("Add Project")
                     .tab_index(0isize)
                     .selected_style(ButtonStyle::Tinted(TintColor::Accent)),
@@ -1106,7 +1280,7 @@ impl WorkspaceSidebar for Sidebar {
     fn has_notifications(&self, _: &App) -> bool {
         self.entries
             .iter()
-            .any(|entry| matches!(entry, Entry::Terminal { notified: true, .. }))
+            .any(|entry| matches!(entry, Entry::Terminal(terminal) if terminal.notified))
     }
     fn side(&self, cx: &App) -> SidebarSide {
         WorkspaceSidebarSettings::get_global(cx).side()
@@ -1133,19 +1307,11 @@ impl WorkspaceSidebar for Sidebar {
             .read(cx)
             .panel::<WorkspaceTerminalPanel>(cx)
             .and_then(|panel| panel.read(cx).active_terminal_id());
-        let groups = multi_workspace.read(cx).project_group_keys();
-        let store = TerminalMetadataStore::global(cx);
-        let mut entries: Vec<_> = store
-            .read(cx)
-            .entries()
-            .filter(|metadata| {
-                let key = ProjectGroupKey::from_worktree_paths(
-                    &metadata.worktree_paths,
-                    metadata.remote_connection.clone(),
-                );
-                groups.iter().any(|group| group.matches(&key))
-            })
-            .cloned()
+        self.update_entries(cx);
+        let mut entries: Vec<_> = self
+            .terminals
+            .iter()
+            .map(|terminal| terminal.metadata.clone())
             .collect();
         entries.sort_by_key(|metadata| {
             (
@@ -1173,13 +1339,16 @@ impl WorkspaceSidebar for Sidebar {
                         });
                     }
                     match event {
-                        TerminalSwitcherEvent::Confirmed(metadata) => {
-                            let metadata = metadata.clone();
-                            let key = ProjectGroupKey::from_worktree_paths(
-                                &metadata.worktree_paths,
-                                metadata.remote_connection.clone(),
-                            );
-                            this.open_terminal_workspace(key, metadata, window, cx);
+                        TerminalSwitcherEvent::Confirmed(id) => {
+                            this.update_entries(cx);
+                            if let Some(terminal) = this
+                                .terminals
+                                .iter()
+                                .find(|terminal| terminal.metadata.terminal_id == *id)
+                                .cloned()
+                            {
+                                this.open_sidebar_terminal(terminal, window, cx);
+                            }
                         }
                         TerminalSwitcherEvent::Dismissed => {
                             if let Some(focus) = &previous_focus {
@@ -1228,12 +1397,23 @@ impl Focusable for Sidebar {
 }
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let row_font = (window.text_style().font(), window.rem_size());
+        if self.row_font.as_ref() != Some(&row_font) {
+            self.row_font = Some(row_font);
+            self.list_state.remeasure();
+        }
         v_flex()
             .id("workspace-sidebar")
             .key_context("WorkspaceSidebar")
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(cx.theme().colors().panel_background)
+            .when_else(
+                self.side(cx) == SidebarSide::Left,
+                |sidebar| sidebar.border_r_1(),
+                |sidebar| sidebar.border_l_1(),
+            )
+            .border_color(cx.theme().colors().border)
             .on_action(cx.listener(Self::new_terminal_in_group))
             .on_action(cx.listener(
                 |this, _: &terminal_view::workspace_terminal_panel::CloseTerminal, window, cx| {

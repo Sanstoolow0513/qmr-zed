@@ -14,7 +14,7 @@ use gpui::{
     px,
 };
 use serde::{Deserialize, Serialize};
-use settings::{Settings, SettingsStore, TerminalDockPosition};
+use settings::{Settings, SettingsStore};
 use std::sync::Arc;
 use ui::{
     ContextMenu, CountBadge, Divider, DividerColor, IconButton, Tooltip, prelude::*,
@@ -59,6 +59,10 @@ pub trait Panel: Focusable + EventEmitter<PanelEvent> + Render + Sized {
         false
     }
     fn expands_into_empty_center(&self) -> bool {
+        false
+    }
+    /// Whether this panel owns sessions that should survive opening a different project.
+    fn keeps_workspace_open(&self, _cx: &App) -> bool {
         false
     }
     fn has_flexible_size(&self, _window: &Window, _cx: &App) -> bool {
@@ -124,6 +128,7 @@ pub trait PanelHandle: Send + Sync {
     fn size_state_changed(&self, window: &mut Window, cx: &mut App);
     fn supports_flexible_size(&self, cx: &App) -> bool;
     fn expands_into_empty_center(&self, cx: &App) -> bool;
+    fn keeps_workspace_open(&self, cx: &App) -> bool;
     fn has_flexible_size(&self, window: &Window, cx: &App) -> bool;
     fn set_flexible_size(&self, flexible: bool, window: &mut Window, cx: &mut App);
     fn icon(&self, window: &Window, cx: &App) -> Option<ui::IconName>;
@@ -225,6 +230,10 @@ where
 
     fn expands_into_empty_center(&self, cx: &App) -> bool {
         self.read(cx).expands_into_empty_center()
+    }
+
+    fn keeps_workspace_open(&self, cx: &App) -> bool {
+        self.read(cx).keeps_workspace_open(cx)
     }
 
     fn has_flexible_size(&self, window: &Window, cx: &App) -> bool {
@@ -351,16 +360,6 @@ impl Into<settings::DockPosition> for DockPosition {
             Self::Left => settings::DockPosition::Left,
             Self::Bottom => settings::DockPosition::Bottom,
             Self::Right => settings::DockPosition::Right,
-        }
-    }
-}
-
-impl From<TerminalDockPosition> for DockPosition {
-    fn from(value: TerminalDockPosition) -> Self {
-        match value {
-            TerminalDockPosition::Left => DockPosition::Left,
-            TerminalDockPosition::Bottom => DockPosition::Bottom,
-            TerminalDockPosition::Right => DockPosition::Right,
         }
     }
 }
@@ -950,6 +949,12 @@ impl Dock {
 
     pub fn panels_len(&self) -> usize {
         self.panel_entries.len()
+    }
+
+    pub(crate) fn keeps_workspace_open(&self, cx: &App) -> bool {
+        self.panel_entries
+            .iter()
+            .any(|entry| entry.panel.keeps_workspace_open(cx))
     }
 
     pub fn has_agent_panel(&self, cx: &App) -> bool {

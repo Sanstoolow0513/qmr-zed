@@ -374,7 +374,9 @@ fn provided_feature_labels(
             !provides.is_deprecated()
                 && !matches!(
                     provides,
-                    ExtensionProvides::AgentServers | ExtensionProvides::ContextServers
+                    ExtensionProvides::AgentServers
+                        | ExtensionProvides::ContextServers
+                        | ExtensionProvides::DebugAdapters
                 )
         })
         .map(extension_provides_label)

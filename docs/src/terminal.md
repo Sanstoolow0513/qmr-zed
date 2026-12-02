@@ -9,26 +9,10 @@ Zed includes a built-in terminal emulator that supports multiple terminal instan
 
 ## Opening Terminals
 
-| Action                  | macOS           | Linux/Windows   |
-| ----------------------- | --------------- | --------------- |
-| Toggle terminal panel   | `` Ctrl+` ``    | `` Ctrl+` ``    |
-| Open new terminal       | `Ctrl+~`        | `Ctrl+~`        |
-| Open terminal in center | Command palette | Command palette |
-
-You can also open a terminal from the command palette with {#action terminal_panel::Toggle} or {#action workspace::NewTerminal}.
-
-### Terminal Panel vs Center Terminal
-
-Terminals can open in two locations:
-
-- **Terminal Panel** — Docked at the bottom (default), left, or right of the workspace. Toggle with `` Ctrl+` ``.
-- **Center Pane** — Opens as a regular tab alongside your files. Use {#action workspace::NewCenterTerminal} from the command palette.
-
-## Working with Multiple Terminals
-
-Create additional terminals with `Cmd+N` (macOS) or `Ctrl+N` (Linux/Windows) while focused in the terminal panel. Each terminal appears as a tab in the panel.
-
-Split terminals horizontally with `Cmd+D` (macOS) or `Ctrl+Shift+5` (Linux/Windows).
+Use {#action workspace_terminal::Toggle} to show or hide the workspace terminal.
+Click **+** beside a project to create a shell or use {#action workspace::NewTerminal}.
+**Open in Terminal** on a file or folder starts a session in its directory.
+Select sessions in the [workspace sidebar](./workspace-terminals.md).
 
 ## Configuring the Shell
 
@@ -294,67 +278,8 @@ By default, `Cmd+Click`/`Ctrl+Click` opens links even when the running applicati
 
 ## Panel Configuration
 
-### Dock Position
-
-```json [settings]
-{
-  "terminal": {
-    "dock": "bottom"
-  }
-}
-```
-
-Options: `"bottom"` (default), `"left"`, `"right"`
-
-### Default Size
-
-```json [settings]
-{
-  "terminal": {
-    "default_width": 640,
-    "default_height": 320
-  }
-}
-```
-
-### Terminal Button
-
-Hide the terminal entry in the tools menu:
-
-```json [settings]
-{
-  "terminal": {
-    "button": false
-  }
-}
-```
-
-### Toolbar
-
-Show the terminal title in a breadcrumb toolbar:
-
-```json [settings]
-{
-  "terminal": {
-    "toolbar": {
-      "breadcrumbs": true
-    }
-  }
-}
-```
-
-The title can be set by your shell using the escape sequence `\e]2;Title\007`.
-
-## Integration with Tasks
-
-The terminal integrates with Zed's [task system](./tasks.md). When you run a task, it executes in the terminal. Rerun the last task from a terminal with:
-
-- macOS: `Cmd+Alt+R`
-- Linux/Windows: `Ctrl+Shift+R` or `Alt+T`
-
-## Workspace Terminals
-
-qmr-zed provides an independent [workspace terminal panel](./workspace-terminals.md) for terminal sessions grouped by project. The upstream inline assistant and Agent Panel are not included.
+Choose the side and width in **Settings → Workspace Terminals**.
+Shell, font and environment settings are shared by workspace terminal sessions.
 
 ## Sending Text and Keystrokes
 
@@ -376,6 +301,5 @@ For the complete list of terminal settings, see the [Terminal section in All Set
 
 ## What's Next
 
-- [Tasks](./tasks.md) — Run commands and scripts from Zed
 - [REPL](./repl.md) — Interactive code execution
 - [CLI Reference](./reference/cli.md) — Command-line interface for opening files in Zed
