@@ -12,7 +12,6 @@ Zed extensions are Git repositories containing an `extension.toml` manifest. The
 Extensions can provide:
 
 - [Languages](./languages.md)
-- [Debuggers](./debugger-extensions.md)
 - [Themes](./themes.md)
 - [Icon Themes](./icon-themes.md)
 - [Snippets](./snippets.md)

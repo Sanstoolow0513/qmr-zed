@@ -140,7 +140,6 @@ The following VS Code settings are automatically imported when you use **Import 
 
 | VS Code Setting                      | Zed Setting                                    |
 | ------------------------------------ | ---------------------------------------------- |
-| `git.enabled`                        | `git_panel.button`                             |
 | `git.defaultBranchName`              | `git_panel.fallback_branch_name`               |
 | `git.decorations.enabled`            | `git.inline_blame`, `project_panel.git_status` |
 | `git.blame.editorDecoration.enabled` | `git.inline_blame.enabled`                     |
@@ -353,16 +352,8 @@ Here are a few useful tweaks:
 "load_direnv": "shell_hook"
 ```
 
-**Custom Tasks**: Define build or run commands in your `tasks.json` (accessed via command palette: {#action zed::OpenTasks}):
-
-```json
-[
-  {
-    "label": "build",
-    "command": "cargo build"
-  }
-]
-```
+**Build and run commands**
+Run your project's commands in the [workspace terminal](../workspace-terminals.md). For a Rust project, run `cargo build`.
 
 **Bring over custom snippets**
 Copy your VS Code snippet JSON directly into Zed's snippets folder ({#action snippets::ConfigureSnippets}).

@@ -75,4 +75,3 @@ Note that extensions load for the Zed session, so these extensions will exist on
 ## See also
 
 - [Remote Development](./remote-development.md) for connecting to remote servers over SSH.
-- [Tasks](./tasks.md) for running commands in the integrated terminal.
