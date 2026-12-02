@@ -1818,7 +1818,7 @@ fn run_sidebar_duplicate_project_names_visual_tests(
     std::fs::create_dir_all(&bar_zed)?;
     std::fs::create_dir_all(&baz_zed)?;
 
-    cx.update(|cx| {});
+    cx.update(|_| {});
 
     let mut has_baseline_update = None;
 
