@@ -60,7 +60,7 @@ use project::{
     Fs, Project, ProjectPath,
     git_store::{
         CommitDataState, GitStore, GitStoreEvent, Repository, RepositoryEvent, RepositoryId,
-        pending_op,
+        diff_buffer_list::DiffBase, pending_op,
     },
     project_settings::{GitPathStyle, ProjectSettings},
 };
