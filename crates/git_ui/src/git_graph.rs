@@ -8614,16 +8614,7 @@ mod tests {
         });
         cx.run_until_parked();
 
-        git_graph.update_in(cx, |graph, window, cx| {
-            graph.focus_handle(cx).focus(window, cx);
-        });
-        cx.run_until_parked();
-
-        cx.draw(
-            point(px(0.), px(0.)),
-            gpui::size(px(1200.), px(800.)),
-            |_, _| multi_workspace.clone().into_any_element(),
-        );
+        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
         cx.run_until_parked();
 
         git_graph.update_in(cx, |graph, window, cx| {
