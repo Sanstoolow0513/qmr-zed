@@ -402,7 +402,7 @@ async fn test_absolute_paths(cx: &mut TestAppContext) {
 
 #[cfg(target_os = "windows")]
 #[gpui::test]
-async fn test_windows_local_absolute_path_outside_project(cx: &mut TestAppContext) {
+async fn test_windows_local_absolute_path_in_worktree(cx: &mut TestAppContext) {
     let app_state = init_test(cx);
     bind_default_keymap(cx);
     app_state
@@ -410,14 +410,14 @@ async fn test_windows_local_absolute_path_outside_project(cx: &mut TestAppContex
         .as_fake()
         .insert_tree(
             r"C:\",
-            json!({ "project": {}, "outside": { "external.log": "first\nsecond" } }),
+            json!({ "project": { "nested.log": "first\nsecond" } }),
         )
         .await;
     let project = Project::test(app_state.fs.clone(), [Path::new(r"C:\project")], cx).await;
     let (picker, workspace, cx) = build_find_picker(project, cx);
     assert_eq!(
-        search_file_paths(&picker, r"C:\outside\external.log:2:3", cx).await,
-        vec![Some(PathBuf::from(r"C:\outside\external.log"))]
+        search_file_paths(&picker, r"C:\project\nested.log:2:3", cx).await,
+        vec![Some(PathBuf::from(r"C:\project\nested.log"))]
     );
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -437,7 +437,7 @@ async fn test_windows_local_absolute_path_outside_project(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-async fn test_remote_unix_absolute_path_outside_project(
+async fn test_remote_unix_absolute_path_in_worktree(
     cx: &mut TestAppContext,
     server_cx: &mut TestAppContext,
 ) {
@@ -446,13 +446,13 @@ async fn test_remote_unix_absolute_path_outside_project(
     let app_state = init_test(cx);
     bind_default_keymap(cx);
     let server_app_state = init_test(server_cx);
-    let external_path = "/tmp/file-finder-external.log";
+    let remote_path = "/tmp/file-finder.log";
     server_app_state
         .fs
         .as_fake()
         .insert_tree(
             "/tmp",
-            json!({ "file-finder-external.log": "external log\nsecond line" }),
+            json!({ "file-finder.log": "remote log\nsecond line" }),
         )
         .await;
 
@@ -488,6 +488,13 @@ async fn test_remote_unix_absolute_path_outside_project(
             cx,
         )
     });
+    project
+        .update(cx, |project, cx| {
+            project.find_or_create_worktree(Path::new("/tmp"), true, cx)
+        })
+        .await
+        .unwrap();
+
     let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
         window.activate_window();
         let workspace =
@@ -498,16 +505,16 @@ async fn test_remote_unix_absolute_path_outside_project(
     let workspace = multi_workspace.read_with(cx, |workspace, _| workspace.workspace().clone());
     let picker = open_file_picker(&workspace, cx);
     assert_eq!(
-        search_file_paths(&picker, external_path, cx).await,
-        vec![Some(PathBuf::from(external_path))]
+        search_file_paths(&picker, remote_path, cx).await,
+        vec![Some(PathBuf::from(remote_path))]
     );
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let editor = workspace
         .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
-        .expect("the external remote file should open in the existing workspace");
+        .expect("the remote file should open in the existing workspace");
     editor.read_with(cx, |editor, cx| {
-        assert_eq!(editor.text(cx), "external log\nsecond line")
+        assert_eq!(editor.text(cx), "remote log\nsecond line")
     });
 }
 
