@@ -16745,15 +16745,23 @@ async fn trusted_blame_test_project(root: &Path, cx: &mut TestAppContext) -> Ent
         .update(cx, |project, cx| project.git_scans_complete(cx))
         .await;
     cx.executor().run_until_parked();
-    assert!(project.read_with(cx, |project, cx| {
+    let repository = project.read_with(cx, |project, cx| {
         project
             .repositories(cx)
             .values()
             .next()
             .expect("test repository")
-            .read(cx)
-            .is_trusted()
-    }));
+            .clone()
+    });
+    let is_trusted = repository.update(cx, |repo, _| {
+        repo.send_job("check test repository trust", None, |state, _| async move {
+            let project::git_store::RepositoryState::Local(state) = state else {
+                panic!("expected a local test repository");
+            };
+            state.backend.is_trusted()
+        })
+    });
+    assert!(is_trusted.await.expect("Git worker should be running"));
     project
 }
 
