@@ -76,16 +76,18 @@ then the static `bwrap` binaries. It publishes only after all of those assets
 pass validation. Linux servers are static musl binaries. A release version and
 its tag must never be reused for different source code.
 
-Before tagging, run `python script/qmr-release.py check-version` to verify the
-two files and print the expected tag. Commit the reviewed changes, create the
-printed tag on that clean commit, and run
-`python script/qmr-release.py check-tag --tag vYYYY.M.D` with the actual tag.
-Push the tag to `origin` to start the workflow. The workflow also supports a
-manual run against an existing tag, and checks the remote tag against the
-built commit before publishing. It requires no upstream credentials or private
-runners. A locally built client needs the matching fork Release before its first
-remote connection can download the server. The client reports an error when the
-matching fork Release is missing.
+The workflow also supports a manual run against an existing tag and checks the
+remote tag against the built commit before publishing. It requires no upstream
+credentials or private runners. A locally built client needs the matching fork
+Release before its first remote connection can download the server. The client
+reports an error when the matching fork Release is missing.
+
+### QMR Zed 发版流程
+
+1. 日常开发从最新的 `origin/dev` 开 `feat/*`、`fix/*` 或 `chore/*` 分支，完成后通过 PR 合回 `dev`。
+2. 准备发版时，从选定的 `dev` 提交开临时分支 `release/YYYY.M.D`。更新应用版本和锁文件，由准备发版 PR 的助手对照上一版标签撰写 `release-notes/vYYYY.M.D.md`。使用 `## New Feats` 和 `## Bug Fix`，每条用一句中文说明用户能看到的变化，省略没有内容的栏目。运行 `python script/qmr-release.py check-version` 和 `python script/qmr-release.py check-notes`。[公告示例](release-notes/v2026.12.2.md)
+3. 将发版分支通过 PR 合入 `main` 并保留合并提交。在该提交上创建 `check-version` 输出的标签，用实际标签运行 `python script/qmr-release.py check-tag --tag vYYYY.M.D`，再将标签推到 `origin`。发布工作流读取该提交中的公告并附上验证过的安装包。正式版本由 `main` 和标签记录，发版分支可以删除。
+4. Release 发布成功后，工作流自动把该版本合回 `dev`。能快进时直接快进，期间有新开发时保留双方提交。遇到冲突，从最新 `dev` 开同步分支，合入已发布标签并解决冲突，再通过 PR 合回 `dev`。若推送时 `dev` 刚有更新，可在原工作流中重跑失败的同步任务。
 
 [![Zed](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/zed-industries/zed/main/assets/badge/v0.json)](https://zed.dev)
 [![CI](https://github.com/zed-industries/zed/actions/workflows/run_tests.yml/badge.svg)](https://github.com/zed-industries/zed/actions/workflows/run_tests.yml)

@@ -49,6 +49,37 @@ class ReleaseVersionTests(unittest.TestCase):
             release.release_version(self.root)
 
 
+class ReleaseNotesTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.version = "2026.12.2"
+        self.notes = self.root / "release-notes" / "v2026.12.2.md"
+        self.notes.parent.mkdir()
+
+    def test_accepts_the_sections_with_changes(self):
+        features = "## New Feats\n\n- 新增终端入口。\n"
+        fixes = "## Bug Fix\n\n- 修复文件拖放。\n"
+        for contents in (features, fixes, features + "\n" + fixes):
+            with self.subTest(contents=contents):
+                self.notes.write_text(contents, encoding="utf-8")
+                self.assertEqual(release.release_notes(self.version, self.root), self.notes)
+
+    def test_rejects_empty_or_unrecognized_sections(self):
+        for contents in ("", "- change", "## New Feats\n-  ", "## Other\n- change",
+                         "## New Feats\n## Bug Fix\n- fix", "## Bug Fix\n- fix\n## Bug Fix\n- fix"):
+            with self.subTest(contents=contents):
+                self.notes.write_text(contents, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    release.release_notes(self.version, self.root)
+
+    def test_previous_versions_notes_do_not_satisfy_the_release(self):
+        self.notes.write_text("## Bug Fix\n\n- 修复文件拖放。\n", encoding="utf-8")
+        with self.assertRaises(FileNotFoundError):
+            release.release_notes("2026.12.3", self.root)
+
+
 class ReleaseValidationTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
