@@ -2,13 +2,13 @@
 """Fetch upstream-sync facts for QMR Zed (read-only git, stdlib only).
 
 --mode sync-point  Where the fork last synced upstream (SYNC_STATE.md first, heuristic fallback).
---mode pending     Raw list of upstream commits after the baseline (no classification).
+--mode pending     Raw list of upstream commits in the requested range.
 """
 
 from __future__ import annotations
 
 import argparse
-from collections import Counter, defaultdict
+from collections import defaultdict
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
@@ -69,10 +69,11 @@ def resolve_sha(ref: str | None) -> str | None:
     return run_git(["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], check=False).strip() or None
 
 
-def git_log(rev_args: list[str]) -> list[Commit]:
-    """Non-merge commits with touched files."""
+def git_log(rev_args: list[str], *, include_merges: bool = False) -> list[Commit]:
+    """Read commits and the files they change relative to their first parent."""
     fmt = "%x1e%H%x1f%an%x1f%ae%x1f%ad%x1f%s%x1f%b%x1f"
-    raw = run_git(["-c", "core.quotepath=false", "log", "--no-merges", "--name-only",
+    merge_option = "--diff-merges=first-parent" if include_merges else "--no-merges"
+    raw = run_git(["-c", "core.quotepath=false", "log", merge_option, "--name-only",
                    "--date=short", f"--format={fmt}", *rev_args])
     commits = []
     for chunk in raw.split(RECORD_SEP):
@@ -219,13 +220,7 @@ def detect_sync_point(target: str, upstream: str, state_path: str) -> dict[str, 
         "baseline_info": commit_info(by_sha.get(baseline)),
         "pending_after_baseline": int(run_git(["rev-list", "--count", f"{baseline}..{upstream}"]).strip()),
         "warnings": warnings,
-        "_covered": {up.sha for _, up, _ in mapped},
     }
-
-
-def crate_dirs(ref: str) -> set[str]:
-    raw = run_git(["ls-tree", "--name-only", ref, "crates/"], check=False)
-    return {line.split("/", 1)[1] for line in raw.splitlines() if "/" in line}
 
 
 def touched_paths(files: list[str]) -> list[str]:
@@ -237,40 +232,25 @@ def touched_paths(files: list[str]) -> list[str]:
     return list(seen)
 
 
-def list_pending(sync: dict[str, Any], target: str, upstream: str, scope: str,
+def list_pending(sync: dict[str, Any], upstream: str, scope: str,
                  baseline_override: str | None) -> dict[str, Any]:
     baseline = resolve_sha(baseline_override) if baseline_override else sync["baseline"]
     if baseline is None:
         raise RuntimeError(f"无法解析 --baseline {baseline_override}")
-    covered = sync["_covered"] | {
-        line.split()[1] for line in run_git(["cherry", "-v", target, upstream]).splitlines()
-        if line.startswith("- ")
-    }
-    deferred = {resolve_sha(sha) for sha in sync["state"]["deferred"]} - {None}
-    deleted_crates = crate_dirs(sync["merge_base"]) - crate_dirs(target)
-
     ranges = []
-    if scope in ("pending", "all"):
-        ranges.append(("pending", f"{baseline}..{upstream}"))
     if scope in ("gap", "all"):
         ranges.append(("gap", f"{sync['merge_base']}..{baseline}"))
+    if scope in ("pending", "all"):
+        ranges.append(("pending", f"{baseline}..{upstream}"))
 
     rows: list[dict[str, Any]] = []
-    excluded: Counter[str] = Counter()
     for label, rev_range in ranges:
-        for commit in reversed(git_log([rev_range])):  # oldest first
-            if commit.sha in covered:
-                excluded["已覆盖"] += 1
-            elif commit.sha in deferred:
-                excluded["已挂起"] += 1
-            else:
-                crates = touched_paths(commit.files)
-                rows.append({
-                    "range": label, "sha": commit.sha, "date": commit.date, "pr": commit.pr,
-                    "subject": commit.subject, "touched": crates,
-                    "only_deleted_crates": bool(crates) and all(c in deleted_crates for c in crates),
-                })
-    return {"baseline": baseline, "scope": scope, "excluded": dict(excluded), "commits": rows}
+        for commit in git_log(["--topo-order", "--reverse", rev_range], include_merges=True):
+            rows.append({
+                "range": label, "sha": commit.sha, "date": commit.date, "pr": commit.pr,
+                "subject": commit.subject, "touched": touched_paths(commit.files),
+            })
+    return {"baseline": baseline, "scope": scope, "commits": rows}
 
 
 def render_sync_point(sync: dict[str, Any]) -> str:
@@ -305,21 +285,20 @@ def render_sync_point(sync: dict[str, Any]) -> str:
 
 def render_pending(result: dict[str, Any], limit: int) -> str:
     commits = result["commits"]
-    excluded = "，".join(f"{k} {v}" for k, v in result["excluded"].items()) or "无"
-    lines = [f"基线 `{result['baseline'][:10]}`；范围 {result['scope']}；待评估 {len(commits)} 个（已排除：{excluded}）", ""]
-    for label in ("pending", "gap"):
+    lines = [f"基线 `{result['baseline'][:10]}`，范围 {result['scope']}，共 {len(commits)} 个提交", ""]
+    for label in ("gap", "pending"):
         rows = [r for r in commits if r["range"] == label]
         if not rows:
             continue
         if result["scope"] == "all":
             lines += [f"## {label}（{len(rows)}）", ""]
-        lines += ["| SHA | 日期 | PR | 标题 | 涉及 | 仅已删crate |", "|---|---|---|---|---|---|"]
+        lines += ["| SHA | 日期 | PR | 标题 | 涉及路径 |", "|---|---|---|---|---|"]
         for row in rows[: limit or len(rows)]:
             touched = ",".join(row["touched"][:MAX_PATHS_SHOWN])
             if len(row["touched"]) > MAX_PATHS_SHOWN:
                 touched += f",+{len(row['touched']) - MAX_PATHS_SHOWN}"
             title = row["subject"].replace("|", "\\|")
-            lines.append(f"| {row['sha'][:10]} | {row['date']} | {row['pr'] or ''} | {title} | {touched} | {'是' if row['only_deleted_crates'] else ''} |")
+            lines.append(f"| {row['sha'][:10]} | {row['date']} | {row['pr'] or ''} | {title} | {touched} |")
         if limit and len(rows) > limit:
             lines.append(f"\n（另有 {len(rows) - limit} 个未显示）")
         lines.append("")
@@ -336,19 +315,18 @@ def main() -> int:
     parser.add_argument("--state-file", default=STATE_FILE_DEFAULT)
     parser.add_argument("--baseline", help="pending：手动指定基线，覆盖自动探测")
     parser.add_argument("--scope", choices=("pending", "gap", "all"), default="pending",
-                        help="pending=基线之后；gap=merge-base 到基线之间未覆盖；all=两者")
+                        help="pending=基线之后，gap=merge-base 到基线，all=两者")
     parser.add_argument("--format", choices=("markdown", "json"), default="markdown")
     parser.add_argument("--limit", type=int, default=0, help="markdown 每个表最多行数（0 为全部）")
     args = parser.parse_args()
 
     sync = detect_sync_point(args.target, args.upstream, args.state_file)
-    public = {k: v for k, v in sync.items() if not k.startswith("_")}
     if args.mode == "sync-point":
-        print(json.dumps(public, ensure_ascii=False, indent=2) if args.format == "json" else render_sync_point(sync))
+        print(json.dumps(sync, ensure_ascii=False, indent=2) if args.format == "json" else render_sync_point(sync))
         return 0
-    result = list_pending(sync, args.target, args.upstream, args.scope, args.baseline)
+    result = list_pending(sync, args.upstream, args.scope, args.baseline)
     if args.format == "json":
-        print(json.dumps({"sync_point": public, **result}, ensure_ascii=False, indent=2))
+        print(json.dumps({"sync_point": sync, **result}, ensure_ascii=False, indent=2))
     else:
         print(render_pending(result, args.limit))
     return 0

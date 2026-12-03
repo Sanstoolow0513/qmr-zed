@@ -12,5 +12,5 @@ The `upstream` remote (`zed-industries/zed`) is fetch-only.
 # Development and releases
 
 Start feature, fix, and maintenance branches from the latest `origin/dev` and target `dev` in their pull requests.
-For upstream follow-up, use the [qmr-upstream skill](.agents/skills/qmr-upstream/SKILL.md) to audit `origin/dev` and present candidates for the user to select before backporting.
+For upstream follow-up, use the [qmr-upstream skill](.agents/skills/qmr-upstream/SKILL.md) to explain each upstream change and check it against `origin/dev`. When asked to sync, backport compatible changes and surface conflicts that require a decision about fork behavior.
 For a release, follow the [QMR Zed release workflow](README.md#qmr-zed-发版流程). The agent preparing the release PR writes the announcement from the user-visible changes since the previous release.
