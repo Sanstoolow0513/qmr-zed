@@ -9,8 +9,90 @@ use std::ffi::CString;
 use anyhow::{Context as _, Result};
 use indoc::{formatdoc, indoc};
 use libsqlite3_sys::sqlite3_exec;
+use thiserror::Error;
 
 use crate::connection::Connection;
+
+/// The database has completed migrations that the caller doesn't know about, because a newer
+/// version of the app migrated it, and they aren't all additive. Its schema may no longer match
+/// what this version expects.
+#[derive(Debug, Error)]
+#[error(
+    "{domain} has {completed} completed migrations, but only {known} are known. A newer version likely migrated this database."
+)]
+pub struct UnknownMigrationsError {
+    domain: &'static str,
+    known: usize,
+    completed: usize,
+}
+
+/// Whether a migration only creates tables or indexes, or adds columns. A version of the app
+/// that doesn't know such a migration still works, because its queries name their columns.
+/// A unique index isn't additive: rows that the older version inserts can violate it.
+fn is_additive_migration(migration: &str) -> bool {
+    migration.split(';').all(|statement| {
+        let statement = statement.to_ascii_uppercase();
+        let words = statement.split_whitespace().collect::<Vec<_>>();
+        match words.as_slice() {
+            [] | ["CREATE", "TABLE" | "INDEX", ..] => true,
+            ["ALTER", "TABLE", _, "ADD", definition @ ..] => {
+                is_additive_column(definition.strip_prefix(&["COLUMN"]).unwrap_or(definition))
+            }
+            _ => false,
+        }
+    })
+}
+
+fn is_additive_column(definition: &[&str]) -> bool {
+    let simple_name = |name: &str| {
+        name.bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    };
+    let Some((column, rest)) = definition.split_first() else {
+        return false;
+    };
+    if !simple_name(column) {
+        return false;
+    }
+    let Some((column_type, constraints)) = rest.split_first() else {
+        return true;
+    };
+    if !simple_name(column_type) {
+        return false;
+    }
+    // An old writer omits this column. Only accept definitions for which that
+    // always works, including in STRICT tables. A CHECK on a nullable column
+    // can still constrain writes to other columns.
+    let default = match constraints {
+        [] | ["DEFAULT", "NULL"] => return true,
+        ["DEFAULT", value]
+        | ["NOT", "NULL", "DEFAULT", value]
+        | ["DEFAULT", value, "NOT", "NULL"] => *value,
+        [default] | [default, "NOT", "NULL"] | ["NOT", "NULL", default]
+            if default.starts_with("DEFAULT(") =>
+        {
+            &default["DEFAULT".len()..]
+        }
+        _ => return false,
+    };
+    let default = default
+        .strip_prefix('(')
+        .and_then(|literal| literal.strip_suffix(')'))
+        .unwrap_or(default);
+    if default.parse::<i64>().is_ok() {
+        return *column_type != "BLOB";
+    }
+    if *column_type == "REAL" && default.parse::<f64>().is_ok_and(f64::is_finite) {
+        return true;
+    }
+    matches!(*column_type, "TEXT" | "ANY")
+        && ['\'', '"'].into_iter().any(|quote| {
+            default
+                .strip_prefix(quote)
+                .and_then(|s| s.strip_suffix(quote))
+                .is_some_and(|literal| !literal.contains(quote))
+        })
+}
 
 impl Connection {
     fn eager_exec(&self, sql: &str) -> anyhow::Result<()> {
@@ -55,6 +137,18 @@ impl Connection {
                     WHERE domain = ?
                     ORDER BY step
                     "})?(domain)?;
+
+            if completed_migrations
+                .iter()
+                .skip(migrations.len())
+                .any(|(_, _, migration)| !is_additive_migration(migration))
+            {
+                anyhow::bail!(UnknownMigrationsError {
+                    domain,
+                    known: migrations.len(),
+                    completed: completed_migrations.len(),
+                });
+            }
 
             let mut store_completed_migration = self
                 .exec_bound("INSERT INTO migrations (domain, step, migration) VALUES (?, ?, ?)")?;
@@ -154,7 +248,10 @@ impl Connection {
 mod test {
     use indoc::indoc;
 
-    use crate::connection::Connection;
+    use crate::{
+        connection::Connection,
+        migrations::{UnknownMigrationsError, is_additive_migration},
+    };
 
     #[test]
     fn test_migrations_are_added_to_table() {
@@ -349,6 +446,113 @@ mod test {
 
         // Verify new migration returns error when run
         assert!(second_migration_result.is_err())
+    }
+
+    #[test]
+    fn migrations_from_newer_version() {
+        let connection = Connection::open_memory(Some("migrations_from_newer_version"));
+        let migrations = [
+            "CREATE TABLE test (col INTEGER)",
+            "ALTER TABLE test ADD COLUMN added TEXT; CREATE INDEX test_col ON test (col)",
+            "ALTER TABLE test RENAME COLUMN col TO renamed",
+        ];
+        let migrate = |known| {
+            connection.migrate("test", &migrations[..known], &mut disallow_migration_change)
+        };
+
+        migrate(2).unwrap();
+        migrate(1).unwrap();
+
+        migrate(3).unwrap();
+        assert!(migrate(2).unwrap_err().is::<UnknownMigrationsError>());
+        assert!(migrate(1).unwrap_err().is::<UnknownMigrationsError>());
+    }
+
+    #[test]
+    fn downgrade_rejects_columns_that_break_existing_writes() {
+        const BASE: &str = "CREATE TABLE test (value INTEGER) STRICT";
+        for (migration, compatible) in [
+            ("ALTER TABLE test ADD COLUMN required TEXT NOT NULL", false),
+            (
+                "ALTER TABLE test ADD COLUMN required TEXT NOT NULL DEFAULT NULL",
+                false,
+            ),
+            (
+                "ALTER TABLE test ADD COLUMN required TEXT CHECK(value > 100)",
+                false,
+            ),
+            ("ALTER TABLE test ADD COLUMN extra TEXT", true),
+            (
+                "ALTER TABLE test ADD COLUMN extra INTEGER DEFAULT 0 NOT NULL",
+                true,
+            ),
+            (
+                "ALTER TABLE test ADD COLUMN extra INTEGER DEFAULT(0) NOT NULL",
+                true,
+            ),
+            (
+                "ALTER TABLE test ADD COLUMN extra REAL NOT NULL DEFAULT 0",
+                true,
+            ),
+            (
+                "ALTER TABLE test ADD COLUMN extra TEXT NOT NULL DEFAULT \"\"",
+                true,
+            ),
+            (
+                "ALTER TABLE test ADD COLUMN extra TEXT NOT NULL DEFAULT ''",
+                true,
+            ),
+        ] {
+            let connection = Connection::open_memory(None);
+            connection
+                .migrate("test", &[BASE, migration], &mut disallow_migration_change)
+                .unwrap();
+            let downgraded = connection.migrate("test", &[BASE], &mut disallow_migration_change);
+            let old_write = connection
+                .exec("INSERT INTO test(value) VALUES (1)")
+                .unwrap()();
+            if compatible {
+                downgraded.unwrap();
+                old_write.unwrap();
+            } else {
+                assert!(
+                    downgraded.unwrap_err().is::<UnknownMigrationsError>(),
+                    "{migration}"
+                );
+                assert!(old_write.is_err(), "{migration}");
+            }
+        }
+    }
+
+    #[test]
+    fn downgrade_allows_unconstrained_columns_in_non_strict_tables() {
+        let connection = Connection::open_memory(None);
+        let migrations = [
+            "CREATE TABLE test (value INTEGER)",
+            "ALTER TABLE test ADD COLUMN timestamp DATETIME; ALTER TABLE test ADD COLUMN note VARCHAR; ALTER TABLE test ADD flag BOOLEAN; ALTER TABLE test ADD untyped",
+        ];
+        connection
+            .migrate("test", &migrations, &mut disallow_migration_change)
+            .unwrap();
+        connection
+            .migrate("test", &migrations[..1], &mut disallow_migration_change)
+            .unwrap();
+        connection
+            .exec("INSERT INTO test(value) VALUES (1)")
+            .unwrap()()
+        .unwrap();
+    }
+
+    #[test]
+    fn non_additive_migrations() {
+        for migration in [
+            "CREATE UNIQUE INDEX test_col ON test (col)",
+            "ALTER TABLE test DROP COLUMN col",
+            "CREATE TABLE test_2 (col INTEGER); DROP TABLE test",
+            "UPDATE test SET col = 1",
+        ] {
+            assert!(!is_additive_migration(migration), "{migration}");
+        }
     }
 
     #[test]

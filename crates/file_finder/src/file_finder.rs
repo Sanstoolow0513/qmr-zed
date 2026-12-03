@@ -1678,7 +1678,7 @@ impl FileFinderDelegate {
         })
     }
 
-    /// Skips first history match (that is displayed topmost) if it's currently opened.
+    /// Skips first match (that is displayed topmost) if it's currently opened.
     ///
     /// When the query carries a row (e.g. `foo.rs:42`), the user is asking to
     /// navigate inside a specific file, so we never skip past the active match
@@ -1690,8 +1690,15 @@ impl FileFinderDelegate {
     ) -> usize {
         if !query_has_position
             && FileFinderSettings::get_global(cx).skip_focus_for_active_in_search
-            && let Some(Match::History { path, .. }) = self.matches.get(0)
-            && Some(path) == self.currently_opened_path.as_ref()
+            && let Some(opened) = &self.currently_opened_path
+            && match self.matches.get(0) {
+                Some(Match::History { path, .. }) => path == opened,
+                Some(Match::Search(path_match)) => {
+                    project_path_for_search_match(&self.project, &path_match.0, cx)
+                        == opened.project
+                }
+                Some(Match::Channel { .. } | Match::CreateNew(..)) | None => false,
+            }
         {
             let elements_after_first = self.matches.len() - 1;
             if elements_after_first > 0 {
@@ -2096,6 +2103,7 @@ impl PickerDelegate for FileFinderDelegate {
                 .store(false, atomic::Ordering::Release);
             Task::ready(())
         } else {
+            let path_style = self.project.read(cx).path_style(cx);
             let query = parse_file_search_query(raw_query);
             let path = query.path_position.path.clone();
 
@@ -2111,7 +2119,7 @@ impl PickerDelegate for FileFinderDelegate {
                     cx.background_executor().timer(SEARCH_DEBOUNCE).await;
                 }
                 let _ = maybe!(async move {
-                    let is_absolute_path = path.is_absolute();
+                    let is_absolute_path = path_style.is_absolute(&path);
                     let did_resolve_abs_path = is_absolute_path
                         && this
                             .update_in(cx, |this, window, cx| {

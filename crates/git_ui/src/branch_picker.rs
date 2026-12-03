@@ -356,9 +356,13 @@ impl BranchList {
         .detach_and_log_err(cx);
 
         cx.spawn(async move |this, cx| {
-            let remote_urls = remote_urls_request
-                .context("No active repository")?
-                .await??;
+            let Some(remote_urls_request) = remote_urls_request else {
+                return Ok(());
+            };
+            let Ok(remote_urls) = remote_urls_request.await else {
+                return Ok(());
+            };
+            let remote_urls = remote_urls?;
             let remote_provider_icons = cx.update(|cx| remote_provider_icons(&remote_urls, cx));
             this.update(cx, |this, cx| {
                 this.picker.update(cx, |picker, cx| {

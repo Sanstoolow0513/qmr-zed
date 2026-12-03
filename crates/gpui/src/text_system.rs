@@ -20,6 +20,7 @@ use anyhow::Context as _;
 use collections::{FxHashMap, FxHashSet};
 use core::fmt;
 use derive_more::{Add, Deref, FromStr, Sub};
+use gpui_util::canonical_float_bits;
 use itertools::Itertools;
 use parking_lot::{Mutex, RwLock, RwLockUpgradableReadGuard};
 use smallvec::{SmallVec, smallvec};
@@ -1335,6 +1336,72 @@ impl TextRun {
 #[repr(C)]
 pub struct GlyphId(pub u32);
 
+/// The glyphs with a color representation in an OpenType font face.
+#[derive(Default)]
+pub struct ColorGlyphs(Box<[bool]>);
+
+impl ColorGlyphs {
+    /// Reads color coverage once per face, including faces supplied as separate native tables.
+    pub fn from_font_tables<T: Deref<Target = [u8]>>(
+        mut table: impl FnMut(&[u8; 4]) -> Option<T>,
+    ) -> Self {
+        let layers = table(b"COLR");
+        let bitmaps = table(b"CBDT");
+        let strikes = table(b"sbix");
+        if layers.is_none() && bitmaps.is_none() && strikes.is_none() {
+            return Self::default();
+        }
+        let Some(profile) = table(b"maxp")
+            .as_deref()
+            .and_then(ttf_parser::maxp::Table::parse)
+        else {
+            return Self::default();
+        };
+        let palettes = table(b"CPAL");
+        let layers = palettes
+            .as_deref()
+            .and_then(ttf_parser::cpal::Table::parse)
+            .and_then(|palettes| ttf_parser::colr::Table::parse(palettes, layers.as_deref()?));
+        let locations = table(b"CBLC");
+        let bitmaps = locations
+            .as_deref()
+            .and_then(ttf_parser::cblc::Table::parse)
+            .and_then(|locations| ttf_parser::cbdt::Table::parse(locations, bitmaps.as_deref()?));
+        let strikes = strikes
+            .as_deref()
+            .and_then(|bytes| ttf_parser::sbix::Table::parse(profile.number_of_glyphs, bytes));
+
+        Self(
+            (0..profile.number_of_glyphs.get())
+                .map(|index| {
+                    let glyph = ttf_parser::GlyphId(index);
+                    layers.is_some_and(|layers| layers.contains(glyph))
+                        || strikes.is_some_and(|table| {
+                            table
+                                .strikes
+                                .into_iter()
+                                .any(|strike| strike.get(glyph).is_some())
+                        })
+                        || bitmaps
+                            .and_then(|table| table.get(glyph, u16::MAX))
+                            .is_some_and(|bitmap| {
+                                matches!(
+                                    bitmap.format,
+                                    ttf_parser::RasterImageFormat::PNG
+                                        | ttf_parser::RasterImageFormat::BitmapPremulBgra32
+                                )
+                            })
+                })
+                .collect(),
+        )
+    }
+
+    /// Returns whether this glyph should use the polychrome atlas.
+    pub fn contains(&self, glyph: GlyphId) -> bool {
+        self.0.get(glyph.0 as usize).copied().unwrap_or(false)
+    }
+}
+
 /// Parameters for rendering a glyph, used as cache keys for raster bounds.
 ///
 /// This struct identifies a specific glyph rendering configuration including
@@ -1359,9 +1426,9 @@ impl Hash for RenderGlyphParams {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.font_id.0.hash(state);
         self.glyph_id.0.hash(state);
-        self.font_size.0.to_bits().hash(state);
+        self.font_size.hash(state);
         self.subpixel_variant.hash(state);
-        self.scale_factor.to_bits().hash(state);
+        canonical_float_bits(self.scale_factor).hash(state);
         self.is_emoji.hash(state);
         self.subpixel_rendering.hash(state);
         self.dilation.hash(state);

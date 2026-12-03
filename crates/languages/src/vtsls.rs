@@ -4,6 +4,7 @@ use collections::HashMap;
 use gpui::AsyncApp;
 use language::{
     LanguageName, LspAdapter, LspAdapterDelegate, LspInstaller, PromptResponseContext, Toolchain,
+    language_settings::AllLanguageSettings,
 };
 use lsp::{CodeActionKind, LanguageServerBinary, LanguageServerName, Uri};
 use node_runtime::{NodeRuntime, VersionStrategy};
@@ -12,14 +13,14 @@ use regex::Regex;
 use semver::Version;
 use serde_json::Value;
 use serde_json::json;
-use settings::update_settings_file;
+use settings::{Settings, SettingsLocation, SettingsStore, update_settings_file};
 use std::{
     ffi::OsString,
     future::Future,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock},
 };
-use util::{ResultExt, maybe, merge_json_value_into};
+use util::{ResultExt, maybe, merge_json_value_into, paths::PathStyle, rel_path::RelPath};
 
 const ACTION_ALWAYS: &str = "Always";
 const ACTION_NEVER: &str = "Never";
@@ -240,7 +241,7 @@ impl LspAdapter for VtslsLspAdapter {
         self: Arc<Self>,
         delegate: &Arc<dyn LspAdapterDelegate>,
         _: Option<Toolchain>,
-        _: Option<Uri>,
+        requested_uri: Option<Uri>,
         cx: &mut AsyncApp,
     ) -> Result<Value> {
         let tsdk_path = self.tsdk_path(delegate).await;
@@ -285,10 +286,65 @@ impl LspAdapter for VtslsLspAdapter {
             },
         });
 
+        let requested_path = match requested_uri.and_then(|uri| uri.to_file_path().ok()) {
+            Some(path) if path != delegate.worktree_root_path() && !self.fs.is_dir(&path).await => {
+                Some(path)
+            }
+            _ => None,
+        };
+        let document = requested_path
+            .as_deref()
+            .and_then(|path| path.strip_prefix(delegate.worktree_root_path()).ok())
+            .and_then(|path| RelPath::new(path, PathStyle::local()).ok());
+        let (typescript_format, javascript_format) = cx.update(|cx| {
+            let format_settings =
+                |language_name: &'static str, extension, document: Option<&RelPath>| {
+                    let location = SettingsLocation {
+                        worktree_id: delegate.worktree_id(),
+                        path: document.unwrap_or(RelPath::empty()),
+                    };
+                    let settings = AllLanguageSettings::get(Some(location), cx);
+                    let name = LanguageName::new_static(language_name);
+                    let language_settings = if document.is_some() {
+                        settings.language(Some(location), Some(&name), cx)
+                    } else {
+                        let properties = cx
+                            .global::<SettingsStore>()
+                            .editorconfig_store
+                            .read(cx)
+                            .properties_for_extension(location.worktree_id, extension);
+                        settings.language_with_editorconfig(Some(&name), properties)
+                    };
+                    json!({
+                        "indentSize": language_settings.tab_size,
+                        "tabSize": language_settings.tab_size,
+                        "convertTabsToSpaces": !language_settings.hard_tabs,
+                    })
+                };
+            (
+                format_settings(
+                    "TypeScript",
+                    "ts",
+                    document.as_deref().filter(|path| {
+                        matches!(path.extension(), Some("ts" | "tsx" | "mts" | "cts"))
+                    }),
+                ),
+                format_settings(
+                    "JavaScript",
+                    "js",
+                    document.as_deref().filter(|path| {
+                        matches!(path.extension(), Some("js" | "jsx" | "mjs" | "cjs"))
+                    }),
+                ),
+            )
+        });
+
         let mut default_workspace_configuration = serde_json::json!({
             "typescript": config,
             "javascript": config,
             "vtsls": {
+                "typescript": { "format": typescript_format },
+                "javascript": { "format": javascript_format },
                 "experimental": {
                     "completion": {
                         "enableServerSideFuzzyMatch": true,
@@ -393,7 +449,140 @@ async fn get_cached_ts_server_binary(
 
 #[cfg(test)]
 mod tests {
-    use crate::vtsls::VtslsLspAdapter;
+    use super::VtslsLspAdapter;
+    use fs::FakeFs;
+    use gpui::{TestAppContext, UpdateGlobal};
+    use language::{LspAdapter, LspAdapterDelegate};
+    use node_runtime::NodeRuntime;
+    use project::{Project, lsp_store::LocalLspAdapterDelegate};
+    use serde_json::json;
+    use settings::{LocalSettingsKind, LocalSettingsPath, SettingsStore};
+    use std::{path::Path, sync::Arc};
+    use util::{path, rel_path::RelPath};
+
+    #[gpui::test]
+    async fn test_workspace_indentation_for_vtsls(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+        });
+
+        let fs = FakeFs::new(cx.executor());
+        let root = Path::new(path!("/project"));
+        fs.insert_tree(root, json!({"main.ts": ""})).await;
+        let project = Project::test(fs.clone(), [root], cx).await;
+        let delegate: Arc<dyn LspAdapterDelegate> = project.update(cx, |project, cx| {
+            let worktree = project.worktrees(cx).next().expect("test worktree");
+            let worktree_id = worktree.read(cx).id();
+            SettingsStore::update_global(cx, |store, cx| {
+                store
+                    .set_local_settings(
+                        worktree_id,
+                        LocalSettingsPath::InWorktree(RelPath::empty().into()),
+                        LocalSettingsKind::Settings,
+                        Some(r#"{
+                            "tab_size": 2,
+                            "hard_tabs": false,
+                            "languages": {"JavaScript": {"tab_size": 4, "hard_tabs": true}},
+                            "lsp": {"vtsls": {"settings": {"vtsls": {"javascript": {"format": {"indentSize": 8}}}}}}
+                        }"#),
+                        cx,
+                    )
+                    .expect("valid local settings");
+            });
+            project.lsp_store().update(cx, |store, cx| {
+                LocalLspAdapterDelegate::from_local_lsp(
+                    store.as_local().expect("local test project"),
+                    &worktree,
+                    cx,
+                )
+            })
+        });
+
+        let adapter = Arc::new(VtslsLspAdapter::new(NodeRuntime::unavailable(), fs));
+        let config = adapter
+            .workspace_configuration(&delegate, None, None, &mut cx.to_async())
+            .await
+            .expect("vtsls workspace configuration");
+        let typescript = &config["vtsls"]["typescript"]["format"];
+        assert_eq!(typescript["indentSize"], 2);
+        assert_eq!(typescript["tabSize"], 2);
+        assert_eq!(typescript["convertTabsToSpaces"], true);
+        let javascript = &config["vtsls"]["javascript"]["format"];
+        assert_eq!(javascript["indentSize"], 8);
+        assert_eq!(javascript["tabSize"], 4);
+        assert_eq!(javascript["convertTabsToSpaces"], false);
+    }
+
+    #[gpui::test]
+    async fn test_editorconfig_indentation_for_vtsls(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+        });
+
+        let fs = FakeFs::new(cx.executor());
+        let root = Path::new(path!("/project"));
+        fs.insert_tree(
+            root,
+            json!({
+                "main.ts": "",
+                "file.ts": "",
+                "nested": {"main.js": "", ".editorconfig": "[*.js]\nindent_style = space\nindent_size = 6\n"},
+                ".editorconfig": "root = true\n[*.{ts,tsx}]\nindent_style = space\nindent_size = 2\n[*.js]\nindent_style = tab\n[file.ts]\nindent_size = 8\n[file.js]\nindent_style = space\n",
+            }),
+        )
+        .await;
+        let project = Project::test(fs.clone(), [root], cx).await;
+        cx.run_until_parked();
+        let delegate: Arc<dyn LspAdapterDelegate> = project.update(cx, |project, cx| {
+            let worktree = project.worktrees(cx).next().expect("test worktree");
+            project.lsp_store().update(cx, |store, cx| {
+                LocalLspAdapterDelegate::from_local_lsp(
+                    store.as_local().expect("local test project"),
+                    &worktree,
+                    cx,
+                )
+            })
+        });
+
+        let adapter = Arc::new(VtslsLspAdapter::new(NodeRuntime::unavailable(), fs));
+        for scope in [
+            None,
+            Some(lsp::Uri::from_file_path(root).expect("worktree URI")),
+        ] {
+            let config = adapter
+                .clone()
+                .workspace_configuration(&delegate, None, scope, &mut cx.to_async())
+                .await
+                .expect("vtsls workspace configuration");
+            assert_eq!(
+                config["vtsls"]["typescript"]["format"],
+                json!({"indentSize": 2, "tabSize": 2, "convertTabsToSpaces": true})
+            );
+            assert_eq!(
+                config["vtsls"]["javascript"]["format"],
+                json!({"indentSize": 4, "tabSize": 4, "convertTabsToSpaces": false})
+            );
+        }
+
+        for (filename, language, size) in [
+            ("main.ts", "typescript", 2),
+            ("file.ts", "typescript", 8),
+            ("nested/main.js", "javascript", 6),
+        ] {
+            let uri = lsp::Uri::from_file_path(root.join(filename)).expect("valid document URI");
+            let config = adapter
+                .clone()
+                .workspace_configuration(&delegate, None, Some(uri), &mut cx.to_async())
+                .await
+                .expect("scoped vtsls configuration");
+            assert_eq!(
+                config["vtsls"][language]["format"]["indentSize"], size,
+                "{filename}"
+            );
+        }
+    }
 
     #[test]
     fn test_diagnostic_message_to_markdown() {

@@ -21,19 +21,39 @@ pub type EditorconfigProperties = ec4rs::Properties;
 #[derive(Clone)]
 pub struct Editorconfig {
     pub is_root: bool,
-    pub sections: SmallVec<[Section; 5]>,
+    sections: SmallVec<[(Box<str>, Section); 5]>,
 }
 
 impl FromStr for Editorconfig {
     type Err = anyhow::Error;
 
     fn from_str(contents: &str) -> Result<Self, Self::Err> {
-        let parser = ConfigParser::new_buffered(contents.as_bytes())
+        let mut parser = ConfigParser::new_buffered(contents.as_bytes())
             .context("creating editorconfig parser")?;
         let is_root = parser.is_root;
-        let sections = parser
-            .collect::<Result<SmallVec<_>, _>>()
-            .context("parsing editorconfig sections")?;
+        let mut sections = SmallVec::new();
+        let mut lines = contents.lines().enumerate();
+        loop {
+            // ec4rs retains the compiled glob but only exposes the source header's line number.
+            let header_line = parser.line_no();
+            let Some(section) = parser
+                .next()
+                .transpose()
+                .context("parsing editorconfig section")?
+            else {
+                break;
+            };
+            let pattern = lines
+                .find(|(index, _)| index + 1 == header_line)
+                .and_then(|(_, line)| {
+                    line.split_once('[')?
+                        .1
+                        .rsplit_once(']')
+                        .map(|(pattern, _)| pattern)
+                })
+                .context("missing editorconfig section header")?;
+            sections.push((pattern.into(), section));
+        }
         Ok(Self { is_root, sections })
     }
 }
@@ -162,6 +182,13 @@ impl EditorconfigStore {
                 self.local_external_config_watchers.remove(path);
             }
         }
+    }
+
+    pub(crate) fn has_worktree_state(&self, root_id: WorktreeId) -> bool {
+        self.worktree_state.contains_key(&root_id)
+            || self
+                .local_external_config_discovery_tasks
+                .contains_key(&root_id)
     }
 
     fn internal_configs(
@@ -328,6 +355,46 @@ impl EditorconfigStore {
         for_worktree: WorktreeId,
         for_path: &RelPath,
     ) -> Option<EditorconfigProperties> {
+        self.matching_properties(for_worktree, for_path, |_, section| {
+            section.applies_to(for_path.as_std_path())
+        })
+    }
+
+    /// Defaults for a consumer that has a file extension but no particular document.
+    /// Only unrestricted basename globs can supply project-wide defaults.
+    pub fn properties_for_extension(
+        &self,
+        worktree_id: WorktreeId,
+        extension: &str,
+    ) -> Option<EditorconfigProperties> {
+        self.matching_properties(worktree_id, RelPath::empty(), |pattern, _| {
+            let pattern = pattern.strip_prefix("**/").unwrap_or(pattern);
+            if matches!(pattern, "*" | "**") {
+                return true;
+            }
+            let Some(suffix) = pattern.strip_prefix("*.") else {
+                return false;
+            };
+            suffix == extension
+                || suffix
+                    .strip_prefix('{')
+                    .and_then(|alternatives| alternatives.strip_suffix('}'))
+                    .is_some_and(|alternatives| {
+                        alternatives.split(',').all(|suffix| {
+                            suffix.bytes().all(|byte| {
+                                byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+                            })
+                        }) && alternatives.split(',').any(|suffix| suffix == extension)
+                    })
+        })
+    }
+
+    fn matching_properties(
+        &self,
+        for_worktree: WorktreeId,
+        for_path: &RelPath,
+        matches: impl Fn(&str, &Section) -> bool,
+    ) -> Option<EditorconfigProperties> {
         let state = self.worktree_state.get(&for_worktree);
         let has_internal_configs = state.is_some_and(|state| !state.internal_configs.is_empty());
         let has_external_configs = self.external_configs(for_worktree).next().is_some();
@@ -341,16 +408,16 @@ impl EditorconfigStore {
             .and_then(|data| data.1.as_ref())
             .is_some_and(|ec| ec.is_root);
 
-        let std_path = for_path.as_std_path();
-
         if !internal_root_config_is_root {
             for (_, _, parsed_editorconfig) in self.external_configs(for_worktree) {
                 if let Some(parsed_editorconfig) = parsed_editorconfig {
                     if parsed_editorconfig.is_root {
                         properties = EditorconfigProperties::new();
                     }
-                    for section in &parsed_editorconfig.sections {
-                        apply_relevant_properties(section, std_path, &mut properties);
+                    for (pattern, section) in &parsed_editorconfig.sections {
+                        if matches(pattern, section) {
+                            apply_relevant_properties(section, &mut properties);
+                        }
                     }
                 }
             }
@@ -373,8 +440,10 @@ impl EditorconfigStore {
                 if config.is_root {
                     properties = EditorconfigProperties::new();
                 }
-                for section in &config.sections {
-                    apply_relevant_properties(section, std_path, &mut properties);
+                for (pattern, section) in &config.sections {
+                    if matches(pattern, section) {
+                        apply_relevant_properties(section, &mut properties);
+                    }
                 }
             }
         }
@@ -384,14 +453,7 @@ impl EditorconfigStore {
     }
 }
 
-fn apply_relevant_properties(
-    section: &Section,
-    std_path: &Path,
-    properties: &mut EditorconfigProperties,
-) {
-    if !section.applies_to(std_path) {
-        return;
-    }
+fn apply_relevant_properties(section: &Section, properties: &mut EditorconfigProperties) {
     let relevant_keys = [
         IndentStyle::key(),
         IndentSize::key(),

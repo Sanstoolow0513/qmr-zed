@@ -905,9 +905,14 @@ impl SettingsObserver {
                 })
                 .detach(),
             WorktreeStoreEvent::WorktreeRemoved(_, worktree_id) => {
-                cx.update_global::<SettingsStore, _>(|store, cx| {
-                    store.clear_local_settings(*worktree_id, cx).log_err();
-                });
+                if cx
+                    .global::<SettingsStore>()
+                    .has_local_settings(*worktree_id, cx)
+                {
+                    cx.update_global::<SettingsStore, _>(|store, cx| {
+                        store.clear_local_settings(*worktree_id, cx).log_err();
+                    });
+                }
             }
             _ => {}
         }
@@ -967,6 +972,8 @@ impl SettingsObserver {
                     kind,
                     if removed {
                         None
+                    } else if !fs.is_file(&abs_path).await {
+                        Some(Err(anyhow::anyhow!("{abs_path:?} is not a file")))
                     } else {
                         Some(fs.load(&abs_path).await)
                     },

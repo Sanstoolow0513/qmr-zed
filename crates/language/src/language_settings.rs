@@ -458,16 +458,24 @@ impl AllLanguageSettings {
         language_name: Option<&LanguageName>,
         cx: &App,
     ) -> Arc<LanguageSettings> {
-        let settings = language_name
-            .and_then(|name| self.languages.get(name))
-            .unwrap_or(&self.defaults);
-
         let editorconfig_properties = location.and_then(|location| {
             cx.global::<SettingsStore>()
                 .editorconfig_store
                 .read(cx)
                 .properties(location.worktree_id, location.path)
         });
+        self.language_with_editorconfig(language_name, editorconfig_properties)
+    }
+
+    pub fn language_with_editorconfig(
+        &self,
+        language_name: Option<&LanguageName>,
+        editorconfig_properties: Option<EditorconfigProperties>,
+    ) -> Arc<LanguageSettings> {
+        let settings = language_name
+            .and_then(|name| self.languages.get(name))
+            .unwrap_or(&self.defaults);
+
         if let Some(editorconfig_properties) = editorconfig_properties {
             let mut settings = (**settings).clone();
             merge_with_editorconfig(&mut settings, &editorconfig_properties);
