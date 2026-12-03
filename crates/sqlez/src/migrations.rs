@@ -31,16 +31,67 @@ pub struct UnknownMigrationsError {
 /// A unique index isn't additive: rows that the older version inserts can violate it.
 fn is_additive_migration(migration: &str) -> bool {
     migration.split(';').all(|statement| {
-        let mut words = statement.split_whitespace().map(str::to_ascii_uppercase);
-        match words.next().as_deref() {
-            None => true,
-            Some("CREATE") => matches!(words.next().as_deref(), Some("TABLE" | "INDEX")),
-            Some("ALTER") => {
-                words.next().as_deref() == Some("TABLE") && words.nth(1).as_deref() == Some("ADD")
+        let statement = statement.to_ascii_uppercase();
+        let words = statement.split_whitespace().collect::<Vec<_>>();
+        match words.as_slice() {
+            [] | ["CREATE", "TABLE" | "INDEX", ..] => true,
+            ["ALTER", "TABLE", _, "ADD", definition @ ..] => {
+                is_additive_column(definition.strip_prefix(&["COLUMN"]).unwrap_or(definition))
             }
             _ => false,
         }
     })
+}
+
+fn is_additive_column(definition: &[&str]) -> bool {
+    let simple_name = |name: &str| {
+        name.bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    };
+    let Some((column, rest)) = definition.split_first() else {
+        return false;
+    };
+    if !simple_name(column) {
+        return false;
+    }
+    let Some((column_type, constraints)) = rest.split_first() else {
+        return true;
+    };
+    if !simple_name(column_type) {
+        return false;
+    }
+    // An old writer omits this column. Only accept definitions for which that
+    // always works, including in STRICT tables. A CHECK on a nullable column
+    // can still constrain writes to other columns.
+    let default = match constraints {
+        [] | ["DEFAULT", "NULL"] => return true,
+        ["DEFAULT", value]
+        | ["NOT", "NULL", "DEFAULT", value]
+        | ["DEFAULT", value, "NOT", "NULL"] => *value,
+        [default] | [default, "NOT", "NULL"] | ["NOT", "NULL", default]
+            if default.starts_with("DEFAULT(") =>
+        {
+            &default["DEFAULT".len()..]
+        }
+        _ => return false,
+    };
+    let default = default
+        .strip_prefix('(')
+        .and_then(|literal| literal.strip_suffix(')'))
+        .unwrap_or(default);
+    if default.parse::<i64>().is_ok() {
+        return *column_type != "BLOB";
+    }
+    if *column_type == "REAL" && default.parse::<f64>().is_ok_and(f64::is_finite) {
+        return true;
+    }
+    matches!(*column_type, "TEXT" | "ANY")
+        && ['\'', '"'].into_iter().any(|quote| {
+            default
+                .strip_prefix(quote)
+                .and_then(|s| s.strip_suffix(quote))
+                .is_some_and(|literal| !literal.contains(quote))
+        })
 }
 
 impl Connection {
@@ -415,6 +466,81 @@ mod test {
         migrate(3).unwrap();
         assert!(migrate(2).unwrap_err().is::<UnknownMigrationsError>());
         assert!(migrate(1).unwrap_err().is::<UnknownMigrationsError>());
+    }
+
+    #[test]
+    fn downgrade_rejects_columns_that_break_existing_writes() {
+        const BASE: &str = "CREATE TABLE test (value INTEGER) STRICT";
+        for (migration, compatible) in [
+            ("ALTER TABLE test ADD COLUMN required TEXT NOT NULL", false),
+            (
+                "ALTER TABLE test ADD COLUMN required TEXT NOT NULL DEFAULT NULL",
+                false,
+            ),
+            (
+                "ALTER TABLE test ADD COLUMN required TEXT CHECK(value > 100)",
+                false,
+            ),
+            ("ALTER TABLE test ADD COLUMN extra TEXT", true),
+            (
+                "ALTER TABLE test ADD COLUMN extra INTEGER DEFAULT 0 NOT NULL",
+                true,
+            ),
+            (
+                "ALTER TABLE test ADD COLUMN extra INTEGER DEFAULT(0) NOT NULL",
+                true,
+            ),
+            (
+                "ALTER TABLE test ADD COLUMN extra REAL NOT NULL DEFAULT 0",
+                true,
+            ),
+            (
+                "ALTER TABLE test ADD COLUMN extra TEXT NOT NULL DEFAULT \"\"",
+                true,
+            ),
+            (
+                "ALTER TABLE test ADD COLUMN extra TEXT NOT NULL DEFAULT ''",
+                true,
+            ),
+        ] {
+            let connection = Connection::open_memory(None);
+            connection
+                .migrate("test", &[BASE, migration], &mut disallow_migration_change)
+                .unwrap();
+            let downgraded = connection.migrate("test", &[BASE], &mut disallow_migration_change);
+            let old_write = connection
+                .exec("INSERT INTO test(value) VALUES (1)")
+                .unwrap()();
+            if compatible {
+                downgraded.unwrap();
+                old_write.unwrap();
+            } else {
+                assert!(
+                    downgraded.unwrap_err().is::<UnknownMigrationsError>(),
+                    "{migration}"
+                );
+                assert!(old_write.is_err(), "{migration}");
+            }
+        }
+    }
+
+    #[test]
+    fn downgrade_allows_unconstrained_columns_in_non_strict_tables() {
+        let connection = Connection::open_memory(None);
+        let migrations = [
+            "CREATE TABLE test (value INTEGER)",
+            "ALTER TABLE test ADD COLUMN timestamp DATETIME; ALTER TABLE test ADD COLUMN note VARCHAR; ALTER TABLE test ADD flag BOOLEAN; ALTER TABLE test ADD untyped",
+        ];
+        connection
+            .migrate("test", &migrations, &mut disallow_migration_change)
+            .unwrap();
+        connection
+            .migrate("test", &migrations[..1], &mut disallow_migration_change)
+            .unwrap();
+        connection
+            .exec("INSERT INTO test(value) VALUES (1)")
+            .unwrap()()
+        .unwrap();
     }
 
     #[test]
