@@ -13,14 +13,14 @@ use regex::Regex;
 use semver::Version;
 use serde_json::Value;
 use serde_json::json;
-use settings::{Settings, SettingsLocation, update_settings_file};
+use settings::{Settings, SettingsLocation, SettingsStore, update_settings_file};
 use std::{
     ffi::OsString,
     future::Future,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock},
 };
-use util::{ResultExt, maybe, merge_json_value_into, rel_path::RelPath};
+use util::{ResultExt, maybe, merge_json_value_into, paths::PathStyle, rel_path::RelPath};
 
 const ACTION_ALWAYS: &str = "Always";
 const ACTION_NEVER: &str = "Never";
@@ -241,7 +241,7 @@ impl LspAdapter for VtslsLspAdapter {
         self: Arc<Self>,
         delegate: &Arc<dyn LspAdapterDelegate>,
         _: Option<Toolchain>,
-        _: Option<Uri>,
+        requested_uri: Option<Uri>,
         cx: &mut AsyncApp,
     ) -> Result<Value> {
         let tsdk_path = self.tsdk_path(delegate).await;
@@ -286,30 +286,56 @@ impl LspAdapter for VtslsLspAdapter {
             },
         });
 
-        // `.editorconfig` sections match file paths, so none of them apply to the worktree root.
-        // vtsls keeps one value per language, so rules scoped to a subdirectory can't reach it.
-        let typescript_path = RelPath::from_unix_str("file.ts")?;
-        let javascript_path = RelPath::from_unix_str("file.js")?;
+        let requested_path = match requested_uri.and_then(|uri| uri.to_file_path().ok()) {
+            Some(path) if path != delegate.worktree_root_path() && !self.fs.is_dir(&path).await => {
+                Some(path)
+            }
+            _ => None,
+        };
+        let document = requested_path
+            .as_deref()
+            .and_then(|path| path.strip_prefix(delegate.worktree_root_path()).ok())
+            .and_then(|path| RelPath::new(path, PathStyle::local()).ok());
         let (typescript_format, javascript_format) = cx.update(|cx| {
-            let format_settings = |language_name: &'static str, path: &RelPath| {
-                let location = Some(SettingsLocation {
-                    worktree_id: delegate.worktree_id(),
-                    path,
-                });
-                let language_settings = AllLanguageSettings::get(location, cx).language(
-                    location,
-                    Some(&LanguageName::new_static(language_name)),
-                    cx,
-                );
-                json!({
-                    "indentSize": language_settings.tab_size,
-                    "tabSize": language_settings.tab_size,
-                    "convertTabsToSpaces": !language_settings.hard_tabs,
-                })
-            };
+            let format_settings =
+                |language_name: &'static str, extension, document: Option<&RelPath>| {
+                    let location = SettingsLocation {
+                        worktree_id: delegate.worktree_id(),
+                        path: document.unwrap_or(RelPath::empty()),
+                    };
+                    let settings = AllLanguageSettings::get(Some(location), cx);
+                    let name = LanguageName::new_static(language_name);
+                    let language_settings = if document.is_some() {
+                        settings.language(Some(location), Some(&name), cx)
+                    } else {
+                        let properties = cx
+                            .global::<SettingsStore>()
+                            .editorconfig_store
+                            .read(cx)
+                            .properties_for_extension(location.worktree_id, extension);
+                        settings.language_with_editorconfig(Some(&name), properties)
+                    };
+                    json!({
+                        "indentSize": language_settings.tab_size,
+                        "tabSize": language_settings.tab_size,
+                        "convertTabsToSpaces": !language_settings.hard_tabs,
+                    })
+                };
             (
-                format_settings("TypeScript", typescript_path),
-                format_settings("JavaScript", javascript_path),
+                format_settings(
+                    "TypeScript",
+                    "ts",
+                    document.as_deref().filter(|path| {
+                        matches!(path.extension(), Some("ts" | "tsx" | "mts" | "cts"))
+                    }),
+                ),
+                format_settings(
+                    "JavaScript",
+                    "js",
+                    document.as_deref().filter(|path| {
+                        matches!(path.extension(), Some("js" | "jsx" | "mjs" | "cjs"))
+                    }),
+                ),
             )
         });
 
@@ -501,7 +527,9 @@ mod tests {
             root,
             json!({
                 "main.ts": "",
-                ".editorconfig": "root = true\n[*.ts]\nindent_style = space\nindent_size = 2\n[*.js]\nindent_style = tab\n",
+                "file.ts": "",
+                "nested": {"main.js": "", ".editorconfig": "[*.js]\nindent_style = space\nindent_size = 6\n"},
+                ".editorconfig": "root = true\n[*.{ts,tsx}]\nindent_style = space\nindent_size = 2\n[*.js]\nindent_style = tab\n[file.ts]\nindent_size = 8\n[file.js]\nindent_style = space\n",
             }),
         )
         .await;
@@ -519,18 +547,41 @@ mod tests {
         });
 
         let adapter = Arc::new(VtslsLspAdapter::new(NodeRuntime::unavailable(), fs));
-        let config = adapter
-            .workspace_configuration(&delegate, None, None, &mut cx.to_async())
-            .await
-            .expect("vtsls workspace configuration");
-        assert_eq!(
-            config["vtsls"]["typescript"]["format"],
-            json!({"indentSize": 2, "tabSize": 2, "convertTabsToSpaces": true})
-        );
-        assert_eq!(
-            config["vtsls"]["javascript"]["format"],
-            json!({"indentSize": 4, "tabSize": 4, "convertTabsToSpaces": false})
-        );
+        for scope in [
+            None,
+            Some(lsp::Uri::from_file_path(root).expect("worktree URI")),
+        ] {
+            let config = adapter
+                .clone()
+                .workspace_configuration(&delegate, None, scope, &mut cx.to_async())
+                .await
+                .expect("vtsls workspace configuration");
+            assert_eq!(
+                config["vtsls"]["typescript"]["format"],
+                json!({"indentSize": 2, "tabSize": 2, "convertTabsToSpaces": true})
+            );
+            assert_eq!(
+                config["vtsls"]["javascript"]["format"],
+                json!({"indentSize": 4, "tabSize": 4, "convertTabsToSpaces": false})
+            );
+        }
+
+        for (filename, language, size) in [
+            ("main.ts", "typescript", 2),
+            ("file.ts", "typescript", 8),
+            ("nested/main.js", "javascript", 6),
+        ] {
+            let uri = lsp::Uri::from_file_path(root.join(filename)).expect("valid document URI");
+            let config = adapter
+                .clone()
+                .workspace_configuration(&delegate, None, Some(uri), &mut cx.to_async())
+                .await
+                .expect("scoped vtsls configuration");
+            assert_eq!(
+                config["vtsls"][language]["format"]["indentSize"], size,
+                "{filename}"
+            );
+        }
     }
 
     #[test]
