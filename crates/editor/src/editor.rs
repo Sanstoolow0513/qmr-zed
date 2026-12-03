@@ -3982,7 +3982,7 @@ impl Editor {
     fn active_bookmarks(
         &self,
         range: Range<DisplayRow>,
-        window: &mut Window,
+        snapshot: &EditorSnapshot,
         cx: &mut Context<Self>,
     ) -> HashSet<DisplayRow> {
         let mut bookmark_display_points = HashSet::default();
@@ -3991,7 +3991,9 @@ impl Editor {
             return bookmark_display_points;
         };
 
-        let snapshot = self.snapshot(window, cx);
+        if bookmark_store.read(cx).is_empty() {
+            return bookmark_display_points;
+        }
 
         let multi_buffer_snapshot = snapshot.buffer_snapshot();
         let Some(project) = self.project() else {
@@ -4027,7 +4029,7 @@ impl Editor {
                 };
                 let position = multi_buffer_anchor
                     .to_point(&multi_buffer_snapshot)
-                    .to_display_point(&snapshot);
+                    .to_display_point(snapshot);
 
                 bookmark_display_points.insert(position.row());
             }

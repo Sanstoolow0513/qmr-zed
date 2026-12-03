@@ -9440,7 +9440,7 @@ impl Element for EditorElement {
                         snapshot.show_bookmarks.unwrap_or(gutter_settings.bookmarks);
 
                     let bookmark_rows = self.editor.update(cx, |editor, cx| {
-                        editor.active_bookmarks(start_row..end_row, window, cx)
+                        editor.active_bookmarks(start_row..end_row, &snapshot, cx)
                     });
 
                     let mut bookmarks = if show_bookmarks {
