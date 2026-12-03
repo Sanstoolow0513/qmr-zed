@@ -525,8 +525,7 @@ impl WebWindowInner {
         // when none is showing.
         // That is the only way back to a keyboard dismissed by a browser
         // that leaves the element focused, as Chrome on iOS does.
-        let refocus_restarts_input =
-            platform_info(&self.browser_window).os == gpui::OperatingSystem::Ios;
+        let refocus_restarts_input = is_ios_platform(&self.browser_window);
         if self.ime_mirror.is_focused() && !refocus_restarts_input {
             self.ime_mirror.blur();
         }
@@ -1306,6 +1305,24 @@ fn capslock_from_keyboard_event(event: &web_sys::KeyboardEvent) -> Capslock {
     Capslock {
         on: event.get_modifier_state("CapsLock"),
     }
+}
+
+fn is_ios_platform(browser_window: &web_sys::Window) -> bool {
+    let navigator = browser_window.navigator();
+    let user_agent = navigator.user_agent().unwrap_or_default();
+    if user_agent.contains("Android") {
+        return false;
+    }
+    // iPadOS can advertise a desktop Mac user agent.
+    #[allow(deprecated)]
+    let touch_mac = navigator
+        .platform()
+        .is_ok_and(|platform| platform.contains("Mac"))
+        && navigator.max_touch_points() > 1;
+    user_agent.contains("iPhone")
+        || user_agent.contains("iPad")
+        || user_agent.contains("iPod")
+        || touch_mac
 }
 
 pub(crate) fn is_mac_platform(browser_window: &web_sys::Window) -> bool {
