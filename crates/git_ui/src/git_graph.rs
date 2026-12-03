@@ -16,11 +16,11 @@ use git::{
 };
 use gpui::{
     Action, Anchor, AnyElement, App, AvailableSpace, Bounds, ClickEvent, ClipboardItem,
-    DefiniteLength, DevicePixels, DismissEvent, Div, DragMoveEvent, ElementId, Empty, Entity,
+    DefiniteLength, DevicePixels, DismissEvent, DragMoveEvent, ElementId, Empty, Entity,
     EventEmitter, FocusHandle, Focusable, Hsla, MouseButton, MouseDownEvent, PathBuilder, Pixels,
-    Point, ScrollHandle, ScrollStrategy, ScrollWheelEvent, SharedString, Stateful, Subscription,
-    Task, TextRun, TextStyleRefinement, UniformListScrollHandle, WeakEntity, Window, actions,
-    anchored, container_query, deferred, point, prelude::*, px, relative, uniform_list,
+    Point, ScrollHandle, ScrollStrategy, ScrollWheelEvent, SharedString, Subscription, Task,
+    TextRun, TextStyleRefinement, UniformListScrollHandle, WeakEntity, Window, actions, anchored,
+    container_query, deferred, point, prelude::*, px, relative, uniform_list,
 };
 use language::line_diff;
 use markdown::{Markdown, MarkdownElement};
@@ -1951,7 +1951,8 @@ impl GitGraph {
         // Sum snapped metrics in device pixels so fractional display scales cannot
         // introduce floating-point errors at exact fitting boundaries.
         let scale_factor = window.scale_factor();
-        let device_pixels = |width: Pixels| DevicePixels((width * scale_factor).round().to_i32());
+        let device_pixels =
+            |width: Pixels| DevicePixels((width * scale_factor).round().as_f32() as i32);
         let gap = device_pixels(window.pixel_snap(REF_CHIP_GAP.to_pixels(window.rem_size())));
         let available_width = device_pixels(width)
             - device_pixels(window.pixel_snap(REF_LABEL_PADDING.to_pixels(window.rem_size())))
@@ -5445,7 +5446,7 @@ mod tests {
         gap: Pixels,
         mut badge_width: impl FnMut(usize) -> Pixels,
     ) -> usize {
-        let device_pixels = |width: Pixels| DevicePixels(width.to_i32());
+        let device_pixels = |width: Pixels| DevicePixels(width.as_f32() as i32);
         fitting_ref_count(
             widths.len(),
             device_pixels(available_width),
