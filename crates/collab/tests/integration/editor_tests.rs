@@ -36,7 +36,7 @@ use lsp::DEFAULT_LSP_REQUEST_TIMEOUT;
 use multi_buffer::{AnchorRangeExt as _, MultiBufferRow};
 use pretty_assertions::assert_eq;
 use project::{
-    ProgressToken, ProjectPath, SERVER_PROGRESS_THROTTLE_TIMEOUT,
+    ProgressToken, SERVER_PROGRESS_THROTTLE_TIMEOUT,
     lsp_store::{
         TokenType,
         emmet_ext::LspExpandAbbreviation,
