@@ -47,6 +47,13 @@ impl Command {
         self
     }
 
+    #[cfg(windows)]
+    pub fn raw_arg(&mut self, arg: impl AsRef<OsStr>) -> &mut Self {
+        use smol::process::windows::CommandExt;
+        self.0.raw_arg(arg);
+        self
+    }
+
     pub fn args<I, S>(&mut self, args: I) -> &mut Self
     where
         I: IntoIterator<Item = S>,

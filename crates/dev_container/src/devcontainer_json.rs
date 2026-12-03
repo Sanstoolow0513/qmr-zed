@@ -6,6 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json_lenient::Value;
 use util::command::Command;
 use util::redact::is_valid_environment_name;
+use util::shell::ShellKind;
 
 #[derive(Debug, Deserialize, Serialize, Eq, PartialEq, Clone)]
 #[serde(untagged)]
@@ -215,25 +216,15 @@ pub(crate) struct ContainerBuild {
 }
 
 #[derive(Clone, Debug, Serialize, Eq, PartialEq)]
-struct LifecycleScriptInternal {
-    command: Option<String>,
-    args: Vec<String>,
-}
-
-impl LifecycleScriptInternal {
-    fn from_args(args: Vec<String>) -> Self {
-        let command = args.get(0).map(|a| a.to_string());
-        let remaining = args.iter().skip(1).map(|a| a.to_string()).collect();
-        Self {
-            command,
-            args: remaining,
-        }
-    }
+#[serde(untagged)]
+enum LifecycleScriptCommand {
+    Shell(String),
+    Exec(Vec<String>),
 }
 
 #[derive(Clone, Debug, Serialize, Eq, PartialEq)]
 pub struct LifecycleScript {
-    scripts: HashMap<String, LifecycleScriptInternal>,
+    scripts: HashMap<String, LifecycleScriptCommand>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
@@ -419,64 +410,86 @@ impl<'de> Deserialize<'de> for ZedCustomizationsWrapper {
 }
 
 impl LifecycleScript {
-    fn from_map(args: HashMap<String, Vec<String>>) -> Self {
-        Self {
-            scripts: args
-                .into_iter()
-                .map(|(k, v)| (k, LifecycleScriptInternal::from_args(v)))
-                .collect(),
-        }
+    fn from_map(scripts: HashMap<String, LifecycleScriptCommand>) -> Self {
+        Self { scripts }
     }
-    fn shell_command(script: &str) -> Vec<String> {
-        vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()]
+
+    fn from_str(script: &str) -> Self {
+        Self::from_map(HashMap::from([(
+            "default".to_owned(),
+            LifecycleScriptCommand::Shell(script.to_owned()),
+        )]))
     }
-    fn from_str(args: &str) -> Self {
-        Self::from_args(Self::shell_command(args))
-    }
+
     fn from_args(args: Vec<String>) -> Self {
-        Self::from_map(HashMap::from([("default".to_string(), args)]))
+        Self::from_map(HashMap::from([(
+            "default".to_owned(),
+            LifecycleScriptCommand::Exec(args),
+        )]))
     }
+
     pub fn script_commands(&self) -> HashMap<String, Command> {
+        self.commands_for_shell("/bin/sh", ShellKind::Posix)
+    }
+
+    fn commands_for_shell(&self, shell: &str, kind: ShellKind) -> HashMap<String, Command> {
         self.scripts
             .iter()
-            .filter_map(|(k, v)| {
-                if let Some(inner_command) = &v.command {
-                    let mut command = Command::new(inner_command);
-                    command.args(&v.args);
-                    Some((k.clone(), command))
-                } else {
-                    log::warn!(
-                        "Lifecycle script command {k}, value {:?} has no program to run. Skipping",
-                        v
-                    );
-                    None
-                }
+            .filter_map(|(name, script)| {
+                let command = match script {
+                    LifecycleScriptCommand::Shell(script) => {
+                        let mut command = Command::new(shell);
+                        for arg in kind.args_for_shell(false, script.clone()) {
+                            #[cfg(windows)]
+                            if kind == ShellKind::Cmd {
+                                command.raw_arg(arg);
+                                continue;
+                            }
+                            command.arg(arg);
+                        }
+                        command
+                    }
+                    LifecycleScriptCommand::Exec(args) => {
+                        let Some((program, args)) = args.split_first() else {
+                            log::warn!(
+                                "Lifecycle script command {name} has no program to run. Skipping"
+                            );
+                            return None;
+                        };
+                        let mut command = Command::new(program);
+                        command.args(args);
+                        command
+                    }
+                };
+                Some((name.clone(), command))
             })
             .collect()
     }
 
     pub async fn run(
         &self,
-        command_runnder: &Arc<dyn CommandRunner>,
+        command_runner: &Arc<dyn CommandRunner>,
         working_directory: &Path,
     ) -> Result<(), DevContainerError> {
-        for (command_name, mut command) in self.script_commands() {
+        let shell = util::get_default_system_shell();
+        let shell_kind = ShellKind::new(&shell, cfg!(windows));
+        for (command_name, mut command) in self.commands_for_shell(&shell, shell_kind) {
             log::debug!("Running script {command_name}");
 
             command.current_dir(working_directory);
 
-            let output = command_runnder
+            let output = command_runner
                 .run_command(&mut command)
                 .await
-                .map_err(|e| {
-                    log::error!("Error running command {command_name}: {e}");
-                    DevContainerError::CommandFailed(command_name.clone())
+                .map_err(|error| {
+                    DevContainerError::CommandFailed(format!("{command_name}: {error}"))
                 })?;
             if !output.status.success() {
                 let std_err = String::from_utf8_lossy(&output.stderr);
-                log::error!(
-                    "Command {command_name} produced a non-successful output. StdErr: {std_err}"
-                );
+                return Err(DevContainerError::CommandFailed(format!(
+                    "{command_name} exited with {}: {std_err}",
+                    output.status
+                )));
             }
             let std_out = String::from_utf8_lossy(&output.stdout);
             log::debug!("Command {command_name} output:\n {std_out}");
@@ -528,13 +541,13 @@ impl<'de> Deserialize<'de> for LifecycleScript {
                 while let Some(key) = map.next_key::<String>()? {
                     let value: Value = map.next_value()?;
                     let script_args = match value {
-                        Value::String(s) => LifecycleScript::shell_command(&s),
+                        Value::String(s) => LifecycleScriptCommand::Shell(s),
                         Value::Array(arr) => {
                             let strings: Vec<String> = arr
                                 .into_iter()
                                 .filter_map(|v| v.as_str().map(|s| s.to_string()))
                                 .collect();
-                            strings
+                            LifecycleScriptCommand::Exec(strings)
                         }
                         _ => continue,
                     };
@@ -671,9 +684,10 @@ mod test {
         devcontainer_api::DevContainerError,
         devcontainer_json::{
             ContainerBuild, DevContainer, DevContainerBuildType, FeatureOptions, ForwardPort,
-            HostRequirements, LifecycleCommand, LifecycleScript, MountDefinition, OnAutoForward,
-            PortAttributeProtocol, PortAttributes, ShutdownAction, UserEnvProbe, ZedCustomization,
-            ZedCustomizationsWrapper, deserialize_devcontainer_json,
+            HostRequirements, LifecycleCommand, LifecycleScript, LifecycleScriptCommand,
+            MountDefinition, OnAutoForward, PortAttributeProtocol, PortAttributes, ShutdownAction,
+            UserEnvProbe, ZedCustomization, ZedCustomizationsWrapper,
+            deserialize_devcontainer_json,
         },
     };
 
@@ -957,15 +971,14 @@ mod test {
                 update_content_command: Some(LifecycleScript::from_map(HashMap::from([
                     (
                         "first".to_string(),
-                        vec![
-                            "/bin/sh".to_string(),
-                            "-c".to_string(),
-                            "echo update_content_command".to_string()
-                        ]
+                        LifecycleScriptCommand::Shell("echo update_content_command".to_string())
                     ),
                     (
                         "second".to_string(),
-                        vec!["echo".to_string(), "update_content_command".to_string()]
+                        LifecycleScriptCommand::Exec(vec![
+                            "echo".to_string(),
+                            "update_content_command".to_string()
+                        ])
                     )
                 ]))),
                 post_create_command: Some(LifecycleScript::from_args(vec![
@@ -976,19 +989,11 @@ mod test {
                 post_attach_command: Some(LifecycleScript::from_map(HashMap::from([
                     (
                         "something".to_string(),
-                        vec![
-                            "/bin/sh".to_string(),
-                            "-c".to_string(),
-                            "echo post_attach_command".to_string()
-                        ]
+                        LifecycleScriptCommand::Shell("echo post_attach_command".to_string())
                     ),
                     (
                         "something1".to_string(),
-                        vec![
-                            "/bin/sh".to_string(),
-                            "-c".to_string(),
-                            "echo something else".to_string()
-                        ]
+                        LifecycleScriptCommand::Shell("echo something else".to_string())
                     )
                 ]))),
                 wait_for: Some(LifecycleCommand::PostStartCommand),
@@ -1188,15 +1193,14 @@ mod test {
                 update_content_command: Some(LifecycleScript::from_map(HashMap::from([
                     (
                         "first".to_string(),
-                        vec![
-                            "/bin/sh".to_string(),
-                            "-c".to_string(),
-                            "echo update_content_command".to_string()
-                        ]
+                        LifecycleScriptCommand::Shell("echo update_content_command".to_string())
                     ),
                     (
                         "second".to_string(),
-                        vec!["echo".to_string(), "update_content_command".to_string()]
+                        LifecycleScriptCommand::Exec(vec![
+                            "echo".to_string(),
+                            "update_content_command".to_string()
+                        ])
                     )
                 ]))),
                 post_create_command: Some(LifecycleScript::from_args(vec![
@@ -1207,19 +1211,11 @@ mod test {
                 post_attach_command: Some(LifecycleScript::from_map(HashMap::from([
                     (
                         "something".to_string(),
-                        vec![
-                            "/bin/sh".to_string(),
-                            "-c".to_string(),
-                            "echo post_attach_command".to_string()
-                        ]
+                        LifecycleScriptCommand::Shell("echo post_attach_command".to_string())
                     ),
                     (
                         "something1".to_string(),
-                        vec![
-                            "/bin/sh".to_string(),
-                            "-c".to_string(),
-                            "echo something else".to_string()
-                        ]
+                        LifecycleScriptCommand::Shell("echo something else".to_string())
                     )
                 ]))),
                 wait_for: Some(LifecycleCommand::PostStartCommand),
@@ -1425,15 +1421,14 @@ mod test {
                 update_content_command: Some(LifecycleScript::from_map(HashMap::from([
                     (
                         "first".to_string(),
-                        vec![
-                            "/bin/sh".to_string(),
-                            "-c".to_string(),
-                            "echo update_content_command".to_string()
-                        ]
+                        LifecycleScriptCommand::Shell("echo update_content_command".to_string())
                     ),
                     (
                         "second".to_string(),
-                        vec!["echo".to_string(), "update_content_command".to_string()]
+                        LifecycleScriptCommand::Exec(vec![
+                            "echo".to_string(),
+                            "update_content_command".to_string()
+                        ])
                     )
                 ]))),
                 post_create_command: Some(LifecycleScript::from_args(vec![
@@ -1444,19 +1439,11 @@ mod test {
                 post_attach_command: Some(LifecycleScript::from_map(HashMap::from([
                     (
                         "something".to_string(),
-                        vec![
-                            "/bin/sh".to_string(),
-                            "-c".to_string(),
-                            "echo post_attach_command".to_string()
-                        ]
+                        LifecycleScriptCommand::Shell("echo post_attach_command".to_string())
                     ),
                     (
                         "something1".to_string(),
-                        vec![
-                            "/bin/sh".to_string(),
-                            "-c".to_string(),
-                            "echo something else".to_string()
-                        ]
+                        LifecycleScriptCommand::Shell("echo something else".to_string())
                     )
                 ]))),
                 wait_for: Some(LifecycleCommand::PostStartCommand),
@@ -1974,6 +1961,86 @@ mod test {
         } else {
             panic!("Expected post_create_command to be Some");
         }
+    }
+
+    #[test]
+    fn initialize_command_uses_host_shell_and_propagates_failure() {
+        use crate::command_json::{CommandRunner, DefaultCommandRunner};
+        use std::sync::Arc;
+
+        let runner: Arc<dyn CommandRunner> = Arc::new(DefaultCommandRunner::new());
+        let directory = util::test::TempTree::new(serde_json::json!({}));
+        let config = deserialize_devcontainer_json(
+            r#"{"initializeCommand":{"make":"mkdir \"directory with spaces\""},"postCreateCommand":"echo $HOME"}"#,
+        ).unwrap();
+        futures::executor::block_on(
+            config
+                .initialize_command
+                .unwrap()
+                .run(&runner, directory.path()),
+        )
+        .unwrap();
+        assert!(directory.path().join("directory with spaces").is_dir());
+
+        let container = config.post_create_command.unwrap().script_commands();
+        let command = &container["default"];
+        assert_eq!(command.get_program(), "/bin/sh");
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["-c", "echo $HOME"]);
+
+        let failure = LifecycleScript::from_str("exit 23");
+        let error =
+            futures::executor::block_on(failure.run(&runner, directory.path())).unwrap_err();
+        assert!(
+            matches!(error, DevContainerError::CommandFailed(message) if message.contains("23"))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn initialize_command_cmd_preserves_script_quoting() {
+        let directory = util::test::TempTree::new(serde_json::json!({}));
+        let script = LifecycleScript::from_str(
+            r#"mkdir "folder with spaces" && echo done>"folder with spaces\marker.txt""#,
+        );
+        let mut commands = script.commands_for_shell("cmd.exe", util::shell::ShellKind::Cmd);
+        let output = futures::executor::block_on(
+            commands
+                .get_mut("default")
+                .unwrap()
+                .current_dir(directory.path())
+                .output(),
+        )
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(directory.path().join("folder with spaces/marker.txt"))
+                .unwrap()
+                .trim(),
+            "done"
+        );
+    }
+
+    #[test]
+    fn lifecycle_array_preserves_explicit_shell_on_the_host() {
+        let scripts: LifecycleScript = serde_json_lenient::from_str(
+            r#"{"explicit":["/bin/sh","-c","echo $HOME"],"exec":["tool","an argument","$literal"]}"#,
+        ).unwrap();
+        let commands =
+            scripts.commands_for_shell("powershell.exe", util::shell::ShellKind::PowerShell);
+        assert_eq!(commands["explicit"].get_program(), "/bin/sh");
+        assert_eq!(
+            commands["explicit"].get_args().collect::<Vec<_>>(),
+            ["-c", "echo $HOME"]
+        );
+        assert_eq!(commands["exec"].get_program(), "tool");
+        assert_eq!(
+            commands["exec"].get_args().collect::<Vec<_>>(),
+            ["an argument", "$literal"]
+        );
     }
 
     #[test]
