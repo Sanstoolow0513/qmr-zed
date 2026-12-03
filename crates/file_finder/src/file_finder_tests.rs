@@ -457,7 +457,35 @@ async fn test_remote_unix_absolute_path_in_worktree(
         .await;
 
     let (options, session, _) = RemoteClient::fake_server(cx, server_cx);
-    cx.update(|cx| remote::MockConnection::set_path_style(&options, PathStyle::Unix, cx));
+    cx.update(|cx| {
+        remote::MockConnection::set_path_style(&options, PathStyle::Unix, cx);
+        // The in-process server canonicalizes its root with the host's separators.
+        // A Unix server would send Unix paths in all snapshots of the worktree.
+        #[cfg(windows)]
+        remote::MockConnection::intercept_messages(
+            &options,
+            cx,
+            |_| {},
+            |envelope| {
+                use client::proto::envelope::Payload;
+                match envelope.payload.as_mut() {
+                    Some(Payload::AddWorktreeResponse(response)) => {
+                        response.canonicalized_path =
+                            response.canonicalized_path.replace('\\', "/");
+                    }
+                    Some(Payload::UpdateProject(update)) => {
+                        for tree in &mut update.worktrees {
+                            tree.abs_path = tree.abs_path.replace('\\', "/");
+                        }
+                    }
+                    Some(Payload::UpdateWorktree(update)) => {
+                        update.abs_path = update.abs_path.replace('\\', "/");
+                    }
+                    _ => {}
+                }
+            },
+        );
+    });
     server_cx.update(HeadlessProject::init);
     let _headless_project = server_cx.new(|cx| {
         HeadlessProject::new(
