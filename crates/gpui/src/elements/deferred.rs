@@ -97,6 +97,8 @@ impl Deferred {
 
 #[cfg(test)]
 mod tests {
+    use std::{cell::Cell, rc::Rc};
+
     use crate::{
         AvailableSpace, Bounds, ContentMask, Context, Entity, Modifiers, MouseButton,
         StyleRefinement, TestAppContext, Window, anchored, canvas, deferred, div, point,
