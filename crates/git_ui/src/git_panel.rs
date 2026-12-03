@@ -28,8 +28,8 @@ use file_icons::FileIcons;
 use git::Oid;
 use git::commit::ParsedCommitMessage;
 use git::repository::{
-    Branch, CommitData, CommitDetails, CommitOptions, CommitSummary, FetchOptions,
-    GitAccess, GitCommitTemplate, GitCommitter, InitialGraphCommitData, LogOrder, LogSource, PushOptions,
+    Branch, CommitData, CommitDetails, CommitOptions, CommitSummary, FetchOptions, GitAccess,
+    GitCommitTemplate, GitCommitter, InitialGraphCommitData, LogOrder, LogSource, PushOptions,
     Remote, RemoteCommandOutput, ResetMode, Upstream, UpstreamTracking, UpstreamTrackingStatus,
     get_git_committer,
 };
@@ -59,7 +59,8 @@ use notifications::status_toast::StatusToast;
 use project::{
     Fs, Project, ProjectPath,
     git_store::{
-        CommitDataState, GitStore, GitStoreEvent, Repository, RepositoryEvent, RepositoryId, pending_op,
+        CommitDataState, GitStore, GitStoreEvent, Repository, RepositoryEvent, RepositoryId,
+        pending_op,
     },
     project_settings::{GitPathStyle, ProjectSettings},
 };
@@ -9413,7 +9414,6 @@ impl Panel for GitPanel {
     fn activation_priority(&self) -> u32 {
         3
     }
-
 }
 
 pub fn panel_editor_container(_window: &mut Window, cx: &mut App) -> Div {

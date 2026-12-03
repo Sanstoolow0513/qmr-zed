@@ -1714,9 +1714,12 @@ mod tests {
         let environment = context.environment(cx).await;
 
         assert!(!environment.is_empty());
-        assert_eq!(environment, std::env::vars_os()
+        assert_eq!(
+            environment,
+            std::env::vars_os()
                 .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-                .collect());
+                .collect()
+        );
     }
 
     #[gpui::test]

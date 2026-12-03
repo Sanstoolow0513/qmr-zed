@@ -6,7 +6,10 @@ use windows::{
         Color,
         ViewManagement::{UIColorType, UISettings},
     },
-    Win32::{Foundation::*, Graphics::Dwm::*, System::SystemInformation::OSVERSIONINFOW, UI::WindowsAndMessaging::*},
+    Win32::{
+        Foundation::*, Graphics::Dwm::*, System::SystemInformation::OSVERSIONINFOW,
+        UI::WindowsAndMessaging::*,
+    },
     core::BOOL,
 };
 

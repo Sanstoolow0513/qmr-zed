@@ -4008,7 +4008,6 @@ impl GitBinary {
         }
     }
 
-
     pub(crate) fn new(
         git_binary_path: PathBuf,
         working_directory: PathBuf,
@@ -4202,7 +4201,6 @@ async fn run_git_command(
 
         run_askpass_command(ask_pass, git_process).await
     }
-
 }
 
 async fn run_askpass_command(

@@ -2123,8 +2123,8 @@ mod tests {
     use crate::directx_devices::DirectXDevices;
     use anyhow::Result;
     use gpui::{
-        DevicePixels, Font, FontRun, FontWeight, PlatformTextSystem, RenderGlyphParams, Rgba, TextRun,
-        TextSystem, WindowTextSystem, bounds, point, px, size,
+        DevicePixels, Font, FontRun, FontWeight, PlatformTextSystem, RenderGlyphParams, Rgba,
+        TextRun, TextSystem, WindowTextSystem, bounds, point, px, size,
     };
     use std::{ffi::c_void, sync::Arc};
     use windows::Win32::Graphics::Direct3D11::{

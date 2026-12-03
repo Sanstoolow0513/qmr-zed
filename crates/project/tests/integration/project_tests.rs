@@ -22814,20 +22814,15 @@ async fn code_action_project(
 
 #[cfg(windows)]
 #[gpui::test]
-async fn test_worktree_waits_for_persisted_trust_casing_resolution(
-    cx: &mut gpui::TestAppContext,
-) {
+async fn test_worktree_waits_for_persisted_trust_casing_resolution(cx: &mut gpui::TestAppContext) {
     use project::trusted_worktrees::{self, DbTrustedPaths, TrustedWorktrees};
 
     init_test(cx);
 
     let fs = FakeFs::new(cx.executor());
     fs.set_case_sensitive(false);
-    fs.insert_tree(
-        path!("/root/Project"),
-        json!({"file.txt": ""}),
-    )
-    .await;
+    fs.insert_tree(path!("/root/Project"), json!({"file.txt": ""}))
+        .await;
     let root = PathBuf::from(path!("/root"));
     let db_trusted_paths =
         DbTrustedPaths::from_iter([(None, HashSet::from_iter([root.join("project")]))]);
@@ -22857,5 +22852,4 @@ async fn test_worktree_waits_for_persisted_trust_casing_resolution(
             .has_restricted_worktrees(&worktree_store, cx)),
         "the worktree must never be restricted"
     );
-
 }

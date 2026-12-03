@@ -54,9 +54,7 @@ use onboarding::multibuffer_hint::MultibufferHint;
 pub use open_listener::*;
 use outline_panel::OutlinePanel;
 use paths::local_settings_file_relative_path;
-use project::{
-    DirectoryLister, DisableAiSettings, ProjectItem,
-};
+use project::{DirectoryLister, DisableAiSettings, ProjectItem};
 use project_panel::ProjectPanel;
 use quick_action_bar::QuickActionBar;
 use recent_projects::open_remote_project;
@@ -5380,10 +5378,7 @@ mod tests {
                 .map(|context| gpui::KeyContext::parse(context).unwrap())
                 .collect::<Vec<_>>();
             gpui::Keymap::new(bindings)
-                .bindings_for_input(
-                    &[gpui::Keystroke::parse(keystroke).unwrap()],
-                    &contexts,
-                )
+                .bindings_for_input(&[gpui::Keystroke::parse(keystroke).unwrap()], &contexts)
                 .0
                 .iter()
                 .map(|binding| binding.action().name().to_string())

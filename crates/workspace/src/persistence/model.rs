@@ -387,14 +387,13 @@ impl SerializedPane {
             }
         }
 
-        let items =
-            futures::future::join_all(item_tasks.into_iter().map(|task| async move {
-                match task {
-                    Some(task) => task.await.log_err(),
-                    None => None,
-                }
-            }))
-            .await;
+        let items = futures::future::join_all(item_tasks.into_iter().map(|task| async move {
+            match task {
+                Some(task) => task.await.log_err(),
+                None => None,
+            }
+        }))
+        .await;
 
         // `items` keeps a `None` for every item that failed to deserialize, and those
         // are never added to the pane. Counting them would leave the pinned count
