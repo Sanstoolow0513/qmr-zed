@@ -540,7 +540,7 @@ impl Item for SoloDiffView {
             });
         match self.diff_base {
             DiffBase::Index | DiffBase::Staged => {
-                format!("{file_name} ({})", diff_base_label(&self.diff_base)).into()
+                format!("{file_name} ({})", diff_base_label(&self.diff_base, cx)).into()
             }
             DiffBase::Head | DiffBase::Merge { .. } => file_name.into(),
         }
@@ -917,7 +917,6 @@ mod tests {
             let settings_store = SettingsStore::test(cx);
             cx.set_global(settings_store);
             theme_settings::init(theme::LoadThemes::JustBase, cx);
-            language_model::init(cx);
             editor::init(cx);
             crate::init(cx);
         });
@@ -1142,12 +1141,13 @@ mod tests {
     }
 }
 
-fn diff_base_label(diff_base: &DiffBase) -> &'static str {
-    match diff_base {
+fn diff_base_label(diff_base: &DiffBase, cx: &App) -> &'static str {
+    let label = match diff_base {
         DiffBase::Head | DiffBase::Merge { .. } => "Uncommitted",
         DiffBase::Index => "Unstaged",
         DiffBase::Staged => "Staged",
-    }
+    };
+    i18n::static_text(label, cx)
 }
 
 fn render_diff_base_picker(solo_diff: &Entity<SoloDiffView>, cx: &App) -> impl IntoElement {
@@ -1165,7 +1165,7 @@ fn render_diff_base_picker(solo_diff: &Entity<SoloDiffView>, cx: &App) -> impl I
                     .map(|entry| entry.status.staging());
                 (solo_diff.diff_base.clone(), stage_status)
             };
-            Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+            Some(ContextMenu::build(window, cx, move |mut menu, _, cx| {
                 for diff_base in [DiffBase::Head, DiffBase::Index, DiffBase::Staged] {
                     let has_changes = stage_status.is_some_and(|stage_status| match diff_base {
                         DiffBase::Index => stage_status.has_unstaged(),
@@ -1175,7 +1175,7 @@ fn render_diff_base_picker(solo_diff: &Entity<SoloDiffView>, cx: &App) -> impl I
                     let is_selected = diff_base == selected_diff_base;
                     let solo_diff = solo_diff.clone();
                     menu = menu.toggleable_entry_disabled_when(
-                        diff_base_label(&diff_base),
+                        diff_base_label(&diff_base, cx),
                         is_selected,
                         !is_selected && !has_changes,
                         IconPosition::Start,
@@ -1189,12 +1189,12 @@ fn render_diff_base_picker(solo_diff: &Entity<SoloDiffView>, cx: &App) -> impl I
             }))
         })
         .trigger_with_tooltip(
-            Button::new("solo-diff-base", diff_base_label(&selected_diff_base)).end_icon(
+            Button::new("solo-diff-base", diff_base_label(&selected_diff_base, cx)).end_icon(
                 Icon::new(IconName::ChevronDown)
                     .size(IconSize::XSmall)
                     .color(Color::Muted),
             ),
-            Tooltip::text("Select Diff Base"),
+            Tooltip::text(i18n::static_text("Select Diff Base", cx)),
         )
 }
 
