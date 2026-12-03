@@ -18639,63 +18639,42 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_close_item_in_all_panes_closes_invalid_items(cx: &mut TestAppContext) {
+    async fn test_close_item_in_all_panes_only_closes_active_invalid_item(cx: &mut TestAppContext) {
         init_test(cx);
 
         let fs = FakeFs::new(cx.executor());
         fs.insert_tree(path!("/root"), json!({ "file.bin": "" }))
             .await;
-
         let project = Project::test(fs, [path!("/root").as_ref()], cx).await;
         let (workspace, cx) =
-            cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
 
         let pane_a = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
-        let pane_b =
-            workspace.update_in(cx, |workspace, window, cx| workspace.add_pane(window, cx));
-
-        assert_eq!(pane_a.read_with(cx, |pane, _| pane.items_len()), 0);
-        assert_eq!(pane_b.read_with(cx, |pane, _| pane.items_len()), 0);
-
-        let invalid_item_view = |cx: &mut VisualTestContext| {
-            cx.update(|window, cx| {
-                let absolute_path = path!("/root/file.bin").as_ref();
-                let (worktree, path) = project.read(cx).find_worktree(absolute_path, cx).unwrap();
-                let worktree_id = worktree.read(cx).id();
-                let project_path = ProjectPath { worktree_id, path };
-
-                cx.new(|cx| {
+        let pane_b = split_pane(cx, &workspace);
+        for pane in [&pane_a, &pane_b] {
+            pane.update_in(cx, |pane, window, cx| {
+                let item = cx.new(|cx| {
                     InvalidItemView::new(
-                        absolute_path,
+                        path!("/root/file.bin").as_ref(),
                         true,
                         &anyhow::anyhow!("binary file"),
                         window,
                         cx,
                     )
-                    .with_project_path(worktree, project_path)
-                })
-            })
-        };
-
-        let item = invalid_item_view(cx);
-        pane_a.update_in(cx, |pane, window, cx| {
-            pane.add_item(Box::new(item), true, true, None, window, cx)
-        });
-
-        let item = invalid_item_view(cx);
-        pane_b.update_in(cx, |pane, window, cx| {
-            pane.add_item(Box::new(item), true, true, None, window, cx)
-        });
-
-        assert_eq!(pane_a.read_with(cx, |pane, _| pane.items_len()), 1);
-        assert_eq!(pane_b.read_with(cx, |pane, _| pane.items_len()), 1);
+                });
+                pane.add_item(Box::new(item), true, true, None, window, cx);
+            });
+        }
 
         workspace.update_in(cx, |workspace, window, cx| {
-            workspace.close_item_in_all_panes(&CloseItemInAllPanes::default(), window, cx)
+            assert_eq!(workspace.active_pane(), &pane_b);
+            let item = pane_b.read(cx).active_item().unwrap();
+            assert!(item.single_file_project_path(cx).is_none());
+            workspace.close_item_in_all_panes(&CloseItemInAllPanes::default(), window, cx);
         });
-        cx.executor().run_until_parked();
+        cx.run_until_parked();
 
-        assert_eq!(pane_a.read_with(cx, |pane, _| pane.items_len()), 0);
+        assert_eq!(pane_a.read_with(cx, |pane, _| pane.items_len()), 1);
         assert_eq!(pane_b.read_with(cx, |pane, _| pane.items_len()), 0);
     }
 

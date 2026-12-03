@@ -613,10 +613,9 @@ impl dyn ItemHandle {
     /// Returns `None` for items like multibuffers, whose project path is just
     /// the file under the cursor.
     pub fn single_file_project_path(&self, cx: &App) -> Option<ProjectPath> {
-        let is_single_file = self.buffer_kind(cx) == ItemBufferKind::Singleton
-            || self.downcast::<InvalidItemView>().is_some();
-
-        is_single_file.then(|| self.project_path(cx)).flatten()
+        (self.buffer_kind(cx) == ItemBufferKind::Singleton)
+            .then(|| self.project_path(cx))
+            .flatten()
     }
 }
 
