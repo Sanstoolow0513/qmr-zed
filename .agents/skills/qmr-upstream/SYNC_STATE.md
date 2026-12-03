@@ -9,7 +9,7 @@ merge_base_sha: 26363aabdb31a0c016728634202e1ad5067033aa
 updated_at: 2026-12-03
 ```
 
-本轮核对 `f126950f9d3b62666f97437ae5d4ccac2272c4db` 至 `4a587c2f844b5c17722844412e7441d64ca085f4`（不含起点），共 194 项。109 项已移植、1 项部分移植、1 项由后续实现覆盖、1 项已有等效行为、54 项不适用、28 项挂起。挂起表包含 29 个 SHA，含部分移植的剩余工作。[逐项核对清单](reviews/2026-12-02-4a587c2f84.md)
+本轮核对 `f126950f9d3b62666f97437ae5d4ccac2272c4db` 至 `4a587c2f844b5c17722844412e7441d64ca085f4`（不含起点），共 194 项。109 项已移植、1 项部分移植、1 项由后续实现覆盖、1 项已有等效行为、54 项不适用、28 项挂起。该范围内有 29 个待续 SHA，含部分移植的剩余工作。[逐项核对清单](reviews/2026-12-02-4a587c2f84.md)
 
 fork 对照提交为 `437b5245a991c41f4ddcc5fc8e779863079815a9`。共同祖先至本轮起点共 555 个提交，历史记录映射了 117 条移植，其余未逐项核对。下表开头保留原种子记录。
 
@@ -21,6 +21,19 @@ fork 对照提交为 `437b5245a991c41f4ddcc5fc8e779863079815a9`。共同祖先�
 | Windows 单元测试 | 30 个 crate 合计 4,231 项通过，4 项按仓库标记忽略。首次整跑发现两项测试夹具与 fork 不匹配。修正后完整复跑 `file_finder`（92 项）与 `git_ui`（192 项）均通过，计数以各 crate 最终结果为准。 |
 | 远程开发、协作与数据库 | 项目和远程服务端的 11 项定向集成测试通过。运行协作服务端的 2 项 SQLite 事务回归测试和 `sqlez` 的 21 项单元测试，均通过。 |
 | GPUI 跨平台检查 | Linux musl 的 Wayland/X11 与 WGPU、macOS ARM64 的 Apple 字体与运行时着色器、WebAssembly 单线程 Web 后端均通过编译检查。另执行 4 项 Naga 着色器验证。iOS 键盘交互、macOS 实机字体和 Linux GPU 显示尚未实测。 |
+
+## PR #20 审查修复
+
+| 上游改动 | fork 修订 | 回归覆盖 |
+|---|---|---|
+| #66953，Git blame | `694ffac052` | 未信任仓库读取原始 blob，工作树和指定版本的 blame 都禁用 textconv。受信任测试仓库继续验证转换后的行归属。 |
+| #67539、#66470，GPUI 字体 | `7cfa8371b7` | 混合字体中的彩色和单色字形使用对应图集。Apple 和 Windows 仅为含 Tab 的文本缓存度量，最多各 256 项。 |
+| #67315，开发容器 | `7e5a3aedaa` | 宿主机字符串初始化命令使用系统 shell，显式数组保留参数，非零退出阻止启动；容器内的字符串继续由 `/bin/sh` 执行。 |
+| #67494，SQLite 降级 | `3b0b8e7928` | 用旧版插入语句验证新增可空列、默认值、必填列和 CHECK 约束，遇到无法确认兼容的列定义时触发原有回退。 |
+| #61507，Git 面板 | `fb8df9ee84` | 采用 #67661 的分区多选修复。部分暂存文件的两行可分别打开对应 diff。 |
+| #67428，vtsls 缩进 | `88e2d9b13f` | 工作区默认值应用根级通配规则。针对具体文件的查询使用其路径，覆盖同名文件例外和子目录设置。 |
+
+修复后在 Windows 完成应用及 CLI 构建和 10 个相关 crate 的仓库 Clippy 检查。8 个 crate 的单元测试共 626 项通过，另有 4 项项目 blame 集成测试通过。Git 面板跨分区多选回归另以 20 个调度种子复测通过。Linux musl 和 macOS ARM64 的相关 GPUI 测试目标通过交叉编译，macOS 实机渲染未验证。Windows 构建仍有 ConPTY 文件复制警告，输出目录已有所需文件，本轮未验证全新安装包。
 
 ## 评审记录
 
@@ -222,6 +235,7 @@ fork 对照提交为 `437b5245a991c41f4ddcc5fc8e779863079815a9`。共同祖先�
 | 2026-12-03 | `c991672024ecefcf99e9b6ac552e8b6a9eadf0be` | #66816 | task: Fix launch.json imports with trailing commas | 不适用 | — | fork 的 `crates/task` 及内置调试器已移除，未保留 `VsCodeDebugTaskFile` 入口。工作区终端不读取这类 launch 配置。 |
 | 2026-12-03 | `0ad6d70f1b520918cffe20dd1a4816a10a702023` | #67752 | editor: Keep hunk controls off the cursor line | 挂起 | — | 现有 Git hunk 绘制接口要求返回控件。需在单栏、分栏和已暂存视图共同接入可选控件与光标位置。 |
 | 2026-12-03 | `4a587c2f844b5c17722844412e7441d64ca085f4` | #67281 | gpui_windows: Fix reversed RTL text in DirectWrite glyph runs | 挂起 | — | DirectWrite 双向字形需统一 ShapedGlyphs、基线与跨后端索引约定，单改 Windows 回调无法保证样式段顺序。 |
+| 2026-12-03 | `cebf2de43bfb71cbc8ef1127b523216a788e3d58` | #67661 | git_ui: Improve tab reuse and multi-selection in file diffs | 部分移植（审查补充） | `fb8df9ee849cc73cdaf363dc716cbf82ab1aacae` | 跨暂存分区多选时按行打开 diff。此提交在连续核对范围之外，切换比较基准时复用标签页的改动留待后续跟进。 |
 
 ## 挂起
 
@@ -256,3 +270,4 @@ fork 对照提交为 `437b5245a991c41f4ddcc5fc8e779863079815a9`。共同祖先�
 | `80d66a3b035207e37ec72aed8c86143bcddfd366` | #67695 | Isolate Git panel list keybindings from picker input | 需要适配 fork 的 Git 面板焦点和嵌套菜单上下文，略去不存在的 #66482 分支模式并调整键位测试。 | 2026-12-03 |
 | `0ad6d70f1b520918cffe20dd1a4816a10a702023` | #67752 | editor: Keep hunk controls off the cursor line | 现有 Git hunk 绘制接口要求返回控件。需在单栏、分栏和已暂存视图共同接入可选控件与光标位置。 | 2026-12-03 |
 | `4a587c2f844b5c17722844412e7441d64ca085f4` | #67281 | gpui_windows: Fix reversed RTL text in DirectWrite glyph runs | DirectWrite 双向字形需统一 ShapedGlyphs、基线与跨后端索引约定，单改 Windows 回调无法保证样式段顺序。 | 2026-12-03 |
+| `cebf2de43bfb71cbc8ef1127b523216a788e3d58` | #67661 | git_ui: Improve tab reuse and multi-selection in file diffs | 已移入多选分区修复。切换 diff 基准时复用原标签及保留固定状态的改动需单独验证。 | 2026-12-03 |
