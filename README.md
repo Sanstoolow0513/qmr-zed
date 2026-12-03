@@ -90,7 +90,7 @@ reports an error when the matching fork Release is missing.
 4. Release 发布成功后，工作流自动把该版本合回 `dev`。能快进时直接快进，期间有新开发时保留双方提交。遇到冲突，从最新 `dev` 开同步分支，合入已发布标签并解决冲突，再通过 PR 合回 `dev`。若推送时 `dev` 刚有更新，可在原工作流中重跑失败的同步任务。
 
 [![Zed](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/zed-industries/zed/main/assets/badge/v0.json)](https://zed.dev)
-[![CI](https://github.com/zed-industries/zed/actions/workflows/run_tests.yml/badge.svg)](https://github.com/zed-industries/zed/actions/workflows/run_tests.yml)
+[![QMR Zed release](https://github.com/Sanstoolow0513/qmr-zed/actions/workflows/qmr_release.yml/badge.svg)](https://github.com/Sanstoolow0513/qmr-zed/actions/workflows/qmr_release.yml)
 
 QMR Zed is based on Zed, a high-performance, multiplayer code editor from the creators of [Atom](https://github.com/atom/atom) and [Tree-sitter](https://github.com/tree-sitter/tree-sitter).
 
