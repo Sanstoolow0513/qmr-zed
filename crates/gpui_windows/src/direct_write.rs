@@ -2137,7 +2137,7 @@ mod tests {
 
     #[test]
     fn tab_intervals_are_cached_by_font_and_size() -> Result<()> {
-        let fonts = DirectWriteTextSystem::new()?;
+        let fonts = DirectWriteTextSystem::new(None)?;
         let mut entry_count = 0;
         for family in ["Consolas", "Segoe UI"] {
             let font_id = fonts.font_id(&Font {
@@ -2319,7 +2319,7 @@ mod tests {
 
     #[test]
     fn tab_stops_use_the_initial_font() -> Result<()> {
-        let platform_text_system = Arc::new(DirectWriteTextSystem::new()?);
+        let platform_text_system = Arc::new(DirectWriteTextSystem::new(None)?);
         let text_system = WindowTextSystem::new(Arc::new(TextSystem::new(platform_text_system)));
         for (initial_family, other_family) in [("Consolas", "Segoe UI"), ("Segoe UI", "Consolas")] {
             let initial_font = Font {
