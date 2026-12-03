@@ -86,6 +86,23 @@ def release_identity(tag, commit=None):
     return version, source_commit
 
 
+def release_notes(version, root=Path(".")):
+    path = root / "release-notes" / f"v{version}.md"
+    sections = {}
+    heading = None
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("## "):
+            heading = line[3:].strip()
+            require(heading in ("New Feats", "Bug Fix") and heading not in sections,
+                    f"{path}: unexpected or duplicate heading {heading!r}")
+            sections[heading] = False
+        elif heading and line.startswith("- ") and line[2:].strip():
+            sections[heading] = True
+    require(sections and all(sections.values()),
+            f"{path}: write a change under each New Feats or Bug Fix heading and omit empty sections")
+    return path
+
+
 def asset_name(target):
     system, architecture, extension = TARGETS[target]
     return f"zed-remote-server-{system}-{architecture}.{extension}"
@@ -190,6 +207,7 @@ def main():
     parser = argparse.ArgumentParser(description="Package and validate QMR Zed release artifacts")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("check-version", help="Check the manifest and lockfile before tagging")
+    commands.add_parser("check-notes", help="Check the announcement for the manifest version and print its path")
     for name in ["check-tag", "package-server", "verify-assets"]:
         command = commands.add_parser(name)
         command.add_argument("--tag", required=True)
@@ -201,6 +219,9 @@ def main():
     arguments = parser.parse_args()
     if arguments.command == "check-version":
         print(f"v{release_version()}")
+        return
+    if arguments.command == "check-notes":
+        print(release_notes(release_version()).as_posix())
         return
     if arguments.command == "package-server":
         package_server(arguments)

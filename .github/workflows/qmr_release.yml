@@ -33,6 +33,7 @@ jobs:
       version: ${{ steps.release.outputs.version }}
       commit: ${{ steps.release.outputs.commit }}
       tag: ${{ steps.release.outputs.tag }}
+      notes_file: ${{ steps.announcement.outputs.file }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
@@ -50,6 +51,17 @@ jobs:
             echo 'Refusing to replace an existing release.' >&2
             exit 1
           fi
+      - name: Check the release commit and announcement
+        id: announcement
+        env:
+          RELEASE_COMMIT: ${{ steps.release.outputs.commit }}
+        run: |
+          if ! git rev-list --first-parent origin/main | grep -Fx "$RELEASE_COMMIT" > /dev/null; then
+            echo 'Tag the release commit on the first-parent history of main.' >&2
+            exit 1
+          fi
+          notes_file=$(python3 script/qmr-release.py check-notes)
+          echo "file=$notes_file" >> "$GITHUB_OUTPUT"
       - name: Test release validation
         run: python3 script/test-qmr-release.py
 
@@ -222,6 +234,7 @@ jobs:
     env:
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
       RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
+      RELEASE_NOTES_FILE: ${{ needs.prepare.outputs.notes_file }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -254,6 +267,30 @@ jobs:
           verify_remote_tag
           gh release create "$RELEASE_TAG" target/qmr-release/* \
             --repo Sanstoolow0513/qmr-zed --verify-tag --draft \
-            --title "QMR Zed $RELEASE_TAG" --generate-notes
+            --title "QMR Zed $RELEASE_TAG" --notes-file "$RELEASE_NOTES_FILE"
           verify_remote_tag
           gh release edit "$RELEASE_TAG" --repo Sanstoolow0513/qmr-zed --draft=false
+
+  sync-dev:
+    if: github.repository == 'Sanstoolow0513/qmr-zed'
+    needs: [prepare, publish]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: refs/heads/dev
+          fetch-depth: 0
+      - name: Merge the published version into dev
+        env:
+          RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if ! git merge --ff -m "Merge $RELEASE_TAG into dev" "$RELEASE_COMMIT"; then
+            echo "Resolve the merge of $RELEASE_TAG on a branch from dev and open a PR targeting dev." >&2
+            exit 1
+          fi
+          git push origin HEAD:refs/heads/dev
