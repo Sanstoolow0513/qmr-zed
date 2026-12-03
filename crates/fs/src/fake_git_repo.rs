@@ -424,7 +424,7 @@ impl GitRepository for FakeGitRepository {
         self.executor.spawn(fut).boxed()
     }
 
-    fn load_textconv_revision(&self, revision: String) -> BoxFuture<'_, Result<Vec<u8>>> {
+    fn load_revision_for_blame(&self, revision: String) -> BoxFuture<'_, Result<Vec<u8>>> {
         let contents = self.load_revisions(vec![revision]);
         async move {
             contents

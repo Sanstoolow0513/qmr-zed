@@ -16726,6 +16726,37 @@ async fn test_staging_non_utf8_hunk_preserves_index_encoding(cx: &mut gpui::Test
     );
 }
 
+async fn trusted_blame_test_project(root: &Path, cx: &mut TestAppContext) -> Entity<Project> {
+    use project::trusted_worktrees::{self, DbTrustedPaths};
+    use util::paths::SanitizedPath;
+
+    let root = SanitizedPath::new(root).as_path();
+    cx.update(|cx| {
+        trusted_worktrees::init(
+            DbTrustedPaths::from_iter([(None, HashSet::from_iter([root.to_path_buf()]))]),
+            cx,
+        );
+    });
+    let project =
+        Project::test_with_worktree_trust(RealFs::new(None, cx.executor()), [root], cx).await;
+    let tree = project.read_with(cx, |project, cx| project.worktrees(cx).next().unwrap());
+    tree.flush_fs_events(cx).await;
+    project
+        .update(cx, |project, cx| project.git_scans_complete(cx))
+        .await;
+    cx.executor().run_until_parked();
+    assert!(project.read_with(cx, |project, cx| {
+        project
+            .repositories(cx)
+            .values()
+            .next()
+            .expect("test repository")
+            .read(cx)
+            .is_trusted()
+    }));
+    project
+}
+
 #[gpui::test]
 async fn test_blame_buffer_at_head(cx: &mut gpui::TestAppContext) {
     disable_git_global_config();
@@ -16969,13 +17000,7 @@ async fn test_blame_buffer_at_head(cx: &mut gpui::TestAppContext) {
         }
     }
 
-    let project = Project::test(RealFs::new(None, cx.executor()), [root.path()], cx).await;
-    let tree = project.read_with(cx, |project, cx| project.worktrees(cx).next().unwrap());
-    tree.flush_fs_events(cx).await;
-    project
-        .update(cx, |project, cx| project.git_scans_complete(cx))
-        .await;
-    cx.executor().run_until_parked();
+    let project = trusted_blame_test_project(root.path(), cx).await;
 
     for case in cases {
         let file_name = case.file_name;
@@ -17211,13 +17236,7 @@ async fn test_blame_buffer_at_head_with_filter_or_ident(cx: &mut gpui::TestAppCo
             .starts_with("\u{feff}000\n$Id: ")
     );
 
-    let project = Project::test(RealFs::new(None, cx.executor()), [root.path()], cx).await;
-    let tree = project.read_with(cx, |project, cx| project.worktrees(cx).next().unwrap());
-    tree.flush_fs_events(cx).await;
-    project
-        .update(cx, |project, cx| project.git_scans_complete(cx))
-        .await;
-    cx.executor().run_until_parked();
+    let project = trusted_blame_test_project(root.path(), cx).await;
 
     for case in cases {
         let file_name = case.file_name;

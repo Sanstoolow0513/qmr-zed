@@ -11720,7 +11720,7 @@ fn blame_at_head(
             return Ok(None);
         };
         let Some(mut head) = backend
-            .load_textconv_revision(format!("{revision}:{}", repo_path.as_unix_str()))
+            .load_revision_for_blame(format!("{revision}:{}", repo_path.as_unix_str()))
             .await
             .ok()
             .and_then(|content| decode_text(content).ok())

@@ -843,7 +843,7 @@ pub trait GitRepository: Send + Sync {
     fn load_revisions(&self, revisions: Vec<String>)
     -> BoxFuture<'_, Result<Vec<Option<Vec<u8>>>>>;
 
-    fn load_textconv_revision(&self, revision: String) -> BoxFuture<'_, Result<Vec<u8>>>;
+    fn load_revision_for_blame(&self, revision: String) -> BoxFuture<'_, Result<Vec<u8>>>;
 
     fn has_filter_or_ident_attribute(&self, path: RepoPath) -> BoxFuture<'_, Result<bool>>;
 
@@ -1856,19 +1856,18 @@ impl GitRepository for RealGitRepository {
             .boxed()
     }
 
-    fn load_textconv_revision(&self, revision: String) -> BoxFuture<'_, Result<Vec<u8>>> {
+    fn load_revision_for_blame(&self, revision: String) -> BoxFuture<'_, Result<Vec<u8>>> {
         let git = self.git_binary_in_worktree();
         self.executor
             .spawn(async move {
                 let output = git?
-                    .build_command(&["cat-file", "--textconv"])
-                    .arg(&revision)
+                    .blame_blob_command(&revision)
                     .kill_on_drop(true)
                     .output()
                     .await?;
                 anyhow::ensure!(
                     output.status.success(),
-                    "git cat-file --textconv failed: {}",
+                    "git cat-file failed: {}",
                     String::from_utf8_lossy(&output.stderr)
                 );
                 Ok(output.stdout)
@@ -3995,6 +3994,15 @@ pub(crate) struct GitBinary {
 }
 
 impl GitBinary {
+    fn blame_blob_command(&self, revision: &str) -> util::command::Command {
+        let mode = if self.is_trusted {
+            "--textconv"
+        } else {
+            "blob"
+        };
+        self.build_command(&["cat-file", mode, revision])
+    }
+
     async fn check_access(&self) -> Result<GitAccess> {
         let output = self.build_command(&["rev-parse"]).output().await?;
         if output.status.success() {
@@ -4129,10 +4137,13 @@ impl GitBinary {
         // an option.
         let mut args = args.iter();
         if let Some(subcommand) = args.next() {
-            let is_diff = subcommand.as_ref() == "diff";
             command.arg(subcommand);
-            if !self.is_trusted && is_diff {
-                command.arg("--no-ext-diff");
+            if !self.is_trusted {
+                if subcommand.as_ref() == "diff" {
+                    command.arg("--no-ext-diff");
+                } else if subcommand.as_ref() == "blame" {
+                    command.arg("--no-textconv");
+                }
             }
             command.args(args);
         }
@@ -5842,6 +5853,39 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_blame_commands_respect_repository_trust(cx: &mut TestAppContext) {
+        for trusted in [false, true] {
+            let git = GitBinary::new(
+                PathBuf::from("git"),
+                PathBuf::from("."),
+                PathBuf::from(".git"),
+                cx.executor(),
+                trusted,
+            );
+            let blob = git.blame_blob_command("HEAD:main.rs");
+            let mut args = blob.get_args().skip_while(|arg| *arg != "cat-file");
+            assert_eq!(args.next(), Some(OsStr::new("cat-file")));
+            assert_eq!(
+                args.next(),
+                Some(OsStr::new(if trusted { "--textconv" } else { "blob" }))
+            );
+            assert_eq!(args.next(), Some(OsStr::new("HEAD:main.rs")));
+            for arguments in [
+                vec!["blame", "--incremental", "--contents", "-", "--", "main.rs"],
+                vec!["blame", "--incremental", "HEAD", "--", "main.rs"],
+            ] {
+                let command = git.build_command(&arguments);
+                let actual = command.get_args().skip_while(|arg| *arg != "blame");
+                let expected = arguments.into_iter().flat_map(|argument| {
+                    std::iter::once(argument)
+                        .chain((argument == "blame" && !trusted).then_some("--no-textconv"))
+                });
+                assert!(actual.eq(expected.map(OsStr::new)));
+            }
+        }
+    }
+
+    #[gpui::test]
     async fn test_build_command_untrusted_includes_both_safety_args(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let dir = tempfile::tempdir().unwrap();
@@ -6323,6 +6367,34 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(results, vec![Some(b"contents".to_vec()); 4000]);
+    }
+
+    #[gpui::test]
+    async fn test_untrusted_blame_reads_raw_blob(cx: &mut TestAppContext) {
+        disable_git_global_config();
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().unwrap();
+        git_init_repo(directory.path());
+        let bytes = b"original \xe9\n";
+        fs::write(directory.path().join("content.txt"), bytes).unwrap();
+        git_command(directory.path(), ["add", "content.txt"]);
+        git_command(directory.path(), ["commit", "-m", "Add encoded content"]);
+
+        let repository = RealGitRepository::new(
+            &directory.path().join(".git"),
+            None,
+            Some("git".into()),
+            cx.executor(),
+        )
+        .unwrap();
+        assert!(!repository.is_trusted());
+        assert_eq!(
+            repository
+                .load_revision_for_blame("HEAD:content.txt".into())
+                .await
+                .unwrap(),
+            bytes,
+        );
     }
 
     #[gpui::test]
